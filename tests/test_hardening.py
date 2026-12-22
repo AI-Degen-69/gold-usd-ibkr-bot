@@ -113,6 +113,87 @@ def test_preflight_verdict_fails_delayed_quote():
     assert v["ready"] is False and "3_realtime_quote" in v["failing"]
 
 
+def _patch_cycle_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(bot, "AUDIT_PATH", tmp_path / "audit.csv")
+    monkeypatch.setattr(bot, "fetch_gld_h1", lambda ib, c: _signal_frame_s1())
+    monkeypatch.setattr(bot, "get_quote", lambda ib, c: {
+        "bid": 100.0, "ask": 100.2, "last": 100.1, "spread": 0.2,
+        "is_delayed": False, "source": "live", "market_data_type": 1})
+    monkeypatch.setattr(bot, "entry_allowed", lambda name, now: True)
+    monkeypatch.setattr(bot, "is_friday_close", lambda now: False)
+    return SimpleNamespace(positions=lambda account="": [],
+                           accountSummary=lambda: [])
+
+
+def test_dry_run_state_isolation_and_cycle2_no_halt(tmp_path, monkeypatch):
+    import json as _json
+    fake_ib = _patch_cycle_env(monkeypatch, tmp_path)
+    live_state = tmp_path / "state.json"
+    sentinel = '{"s0": {"side": 0}, "note": "live-untouched"}'
+    live_state.write_text(sentinel)
+    dry_state = tmp_path / "state_dry.json"
+    state = BotState.load(dry_state)  # missing file -> flat
+    contract = SimpleNamespace(symbol="GLD")
+    row1 = bot.run_cycle(fake_ib, contract, state, mode="dry-run",
+                         kill_path=tmp_path / "nope", state_path=dry_state)
+    assert state.s1.side == 1 and state.s1.qty > 0
+    # Dry state written; live state untouched.
+    assert dry_state.exists()
+    assert _json.loads(dry_state.read_text())["s1"]["side"] == 1
+    assert live_state.read_text() == sentinel
+    # Cycle 2: IBKR still 0 vs virtual long -> RECON_DRY_MODE informational, NOT a halt.
+    row2 = bot.run_cycle(fake_ib, contract, state, mode="dry-run",
+                         kill_path=tmp_path / "nope", state_path=dry_state)
+    assert "RECON_DRY_MODE" in row2["notes"]
+    assert "CRITICAL" not in row2["notes"]
+    assert state.s1.side == 1  # position carried, not halted/cleared
+
+
+def test_live_state_and_critical_recon_halt(tmp_path, monkeypatch):
+    fake_ib = _patch_cycle_env(monkeypatch, tmp_path)
+    live_state = tmp_path / "state.json"
+    # Pre-existing live virtual long 5 on S0; IBKR reports 0 -> mismatch must halt in --live.
+    state = BotState(s0=VirtualPosition(side=1, qty=5, entry_price=100.0,
+                                        sl_price=90.0, tp_price=130.0))
+    row = bot.run_cycle(fake_ib, SimpleNamespace(symbol="GLD"), state, mode="live",
+                        kill_path=tmp_path / "nope", state_path=live_state)
+    assert "CRITICAL" in row["notes"]
+    assert "HALTED" in row["hypothetical_order"]
+    assert state.s1.is_flat  # new S1 entry blocked by the halt
+    assert live_state.exists()  # live mode writes state.json
+
+
+def test_check_live_ready_exit_codes(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "check_live_ready", "scripts/check_live_ready.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.exit_code(True) == 0 and mod.exit_code(False) == 1
+
+    class FakeEvent:
+        def __iadd__(self, other):
+            return self
+
+    class FakeIB:
+        def __init__(self):
+            self.errorEvent = FakeEvent()
+        def connect(self, *a, **k): pass
+        def managedAccounts(self): return ["U3314869"]
+        def disconnect(self): pass
+
+    green = [{"name": "1_x", "ok": True, "detail": ""}]
+    red = [{"name": "3_realtime_quote", "ok": False, "detail": "delayed"}]
+    contract = SimpleNamespace(symbol="GLD")
+    monkeypatch.setattr(mod, "IB", FakeIB)
+    monkeypatch.setattr(mod, "gld_contract", lambda ib: contract)
+    monkeypatch.setattr(mod, "BotState", SimpleNamespace(load=lambda p=None: BotState()))
+    monkeypatch.setattr(mod, "collect_checks", lambda *a: green)
+    assert mod.main() == 0
+    monkeypatch.setattr(mod, "collect_checks", lambda *a: red)
+    assert mod.main() == 1
+
+
 def test_preflight_verdict_fails_error_2188_and_321_and_cash_and_recon():
     checks = make_checks(cash_usd=100.0, had_error_321=True, quote=GREEN_QUOTE,
                          had_error_2188=True, ibkr_qty=4, target_net=0)

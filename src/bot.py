@@ -108,7 +108,11 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
               risk_usd: float = config.RISK_USD_PER_TRADE,
               max_per_strat: int = config.MAX_SHARES_PER_STRATEGY,
               max_spread: float = config.MAX_SPREAD_USD,
-              kill_path: Path = KILL_SWITCH_PATH, halt_all: bool = False) -> dict:
+              kill_path: Path = KILL_SWITCH_PATH, halt_all: bool = False,
+              state_path: Path | None = None) -> dict:
+    # State isolation: live writes state.json only; dry-run/what-if write state_dry.json.
+    if state_path is None:
+        state_path = Path(config.STATE_LIVE_PATH if mode == "live" else config.STATE_DRY_PATH)
     df = fetch_gld_h1(ib, contract)
     if df.empty:
         raise RuntimeError("no closed H1 bars returned")
@@ -126,9 +130,15 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
     # virtual entries would flag every simulated entry as a mismatch.)
     current_qty = _ibkr_gld_qty(ib)
     recon = reconcile_positions(current_qty, state.s0.signed_qty + state.s1.signed_qty)
-    if not recon["ok"]:
+    recon_halts = (not recon["ok"]) and mode == "live"
+    if not recon["ok"] and mode == "live":
         print(f"CRITICAL {recon['message']}", flush=True)
         notes.append(recon["message"] + "; entries halted until resolved")
+    elif not recon["ok"]:
+        # Dry-run/what-if: virtual != IBKR is expected (nothing was traded).
+        # Informational only so the soak runs continuously; live state is isolated.
+        notes.append(f"RECON_DRY_MODE: IBKR GLD={current_qty:g} != virtual target="
+                     f"{state.s0.signed_qty + state.s1.signed_qty} (informational in {mode} mode)")
     if kill_active:
         notes.append("KILL_SWITCH_ACTIVE: new entries refused"
                      + ("; exits/flatten also halted (--halt-all)" if halt_all else
@@ -161,7 +171,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
             events.append(f"{prefix} opposite signal: virtual close & reverse at {close}")
             pos.clear()
         if sig != 0 and pos.is_flat:
-            if not recon["ok"]:
+            if recon_halts:
                 notes.append(f"{prefix} signal {sig:+d} blocked by reconciliation halt")
             elif entries_blocked(kill_active, halt_all):
                 notes.append(f"{prefix} signal {sig:+d} blocked by KILL_SWITCH_ACTIVE")
@@ -180,7 +190,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
 
     hypothetical = "NOOP"
     fill_detail = ""
-    if not recon["ok"]:
+    if recon_halts:
         hypothetical = "HALTED (reconciliation mismatch; entries blocked)"
     else:
         net = compute_net_delta(state, current_qty)
@@ -251,7 +261,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
         "delta": net["delta"], "hypothetical_order": hypothetical,
         "strategy_events": "; ".join(events), "notes": "; ".join(notes),
     }
-    state.save()
+    state.save(state_path)
     _append_csv(AUDIT_PATH, AUDIT_FIELDS, row)
     return row
 
@@ -293,7 +303,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     readonly = args.mode == "dry-run"
-    state = BotState.load()
+    state_path = Path(config.STATE_LIVE_PATH if args.mode == "live" else config.STATE_DRY_PATH)
+    state = BotState.load(state_path)
     ib = connect_ib(readonly=readonly)
     session_errors: list = []
 
@@ -308,7 +319,7 @@ def main(argv=None) -> int:
         print(f"Connected mode={args.mode} readonly={readonly} clientId={config.CLIENT_ID} "
               f"account={config.ACCOUNT_ID} risk_usd={args.risk_usd} "
               f"max_per_strat={args.max_shares_per_strat} delay_offset={args.delay_offset_sec}s "
-              f"halt_all={args.halt_all}", flush=True)
+              f"halt_all={args.halt_all} state_file={state_path}", flush=True)
         if args.mode == "live":
             from src.preflight import collect_checks
             checks = collect_checks(ib, contract, state, session_errors)
@@ -329,7 +340,7 @@ def main(argv=None) -> int:
                     raise ConnectionError("TWS disconnected; reconnecting")
                 row = run_cycle(ib, contract, state, mode=args.mode, risk_usd=args.risk_usd,
                                 max_per_strat=args.max_shares_per_strat, max_spread=args.max_spread,
-                                halt_all=args.halt_all)
+                                halt_all=args.halt_all, state_path=state_path)
                 print(row, flush=True)
                 attempt = 0
                 event_log(f"HEARTBEAT cycle ok mode={args.mode} target_net={row['target_net']} "

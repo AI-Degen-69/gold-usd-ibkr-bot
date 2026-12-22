@@ -18,6 +18,11 @@ from src.preflight import collect_checks, verdict
 from src.state import BotState
 
 
+def exit_code(ready: bool) -> int:
+    """0 only when READY FOR --live: YES; 1 otherwise (run_live.ps1 gate depends on this)."""
+    return 0 if ready else 1
+
+
 def main() -> int:
     ib = IB()
     errors = []
@@ -44,14 +49,15 @@ def main() -> int:
         contract = gld_contract(ib)
         print(f"Connected clientId={config.CLIENT_ID} account={config.ACCOUNT_ID} "
               f"managed={ib.managedAccounts()}")
-        checks = collect_checks(ib, contract, BotState.load(), errors)
+        # Reconciliation is against LIVE state (state.json), never state_dry.json.
+        checks = collect_checks(ib, contract, BotState.load(Path(config.STATE_LIVE_PATH)), errors)
         v = verdict(checks)
         for c in checks:
             print(f"{'PASS' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}")
         print(f"READY FOR --live: {'YES' if v['ready'] else 'NO'}")
         if v["failing"]:
             print(f"Failing items: {', '.join(v['failing'])}")
-        return 0 if v["ready"] else 1
+        return exit_code(v["ready"])
     finally:
         ib.disconnect()
 

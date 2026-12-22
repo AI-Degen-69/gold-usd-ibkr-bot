@@ -4,6 +4,7 @@ __pycache__/
 .env
 *.log
 state.json
+state_dry.json
 .pytest_cache/
 data/
 logs/
