@@ -33,6 +33,18 @@ S1_ENTRY_TO = None
 
 ATR_PERIOD = 14
 
+# Phase 3A micro-live caps / execution guards (configurable; defaults are the
+# initial magnifying-glass phase limits)
+RISK_USD_PER_TRADE = 50.0
+MAX_SHARES_PER_STRATEGY = 5
+MAX_TOTAL_NET_SHARES = 10
+CASH_BUFFER_USD = 5000.0  # USD cash must stay >= this after any BUY (no margin debt)
+MAX_SPREAD_USD = 0.45  # hard entry gate in live/what-if modes
+MARKETABLE_OFFSET = 0.05  # $ beyond bid/ask for marketable limit orders
+ORDER_REF = "xau-ibkr-bot"
+ALLOWED_SYMBOL = "GLD"
+ALLOWED_ACCOUNT = "U3314869"
+
 # Both strategies, ET (America/New_York)
 FRIDAY_NO_ENTRY_AFTER = time(13, 0)
 FRIDAY_FLATTEN_AT = time(15, 0)
