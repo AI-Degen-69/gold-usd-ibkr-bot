@@ -26,7 +26,41 @@ from src.state import BotState, compute_net_delta, entry_allowed, is_friday_clos
 from src.strategies import evaluate_s0, evaluate_s1
 
 ET = config.ET
+KILL_SWITCH_PATH = Path(config.KILL_SWITCH_PATH)
+EVENTS_PATH = Path("logs/events.log")
 AUDIT_PATH = Path("logs/audit.csv")
+
+
+def kill_switch_active(path: Path = KILL_SWITCH_PATH) -> bool:
+    return Path(path).exists()
+
+
+def entries_blocked(kill_active: bool, halt_all: bool) -> bool:
+    """Kill-switch (or halt-all) blocks new entries; exits continue unless halt-all."""
+    return bool(kill_active or halt_all)
+
+
+def exits_allowed(kill_active: bool, halt_all: bool) -> bool:
+    """Exits/flatten still allowed under a plain kill-switch; --halt-all stops them too."""
+    return not halt_all
+
+
+def backoff_delay(attempt: int) -> int:
+    """Reconnect backoff: 5s -> 15s -> 30s -> 60s (capped). attempt is 0-based."""
+    seq = config.RECONNECT_BACKOFF_SEC
+    return seq[min(max(attempt, 0), len(seq) - 1)]
+
+
+def event_log(message: str, path: Path = EVENTS_PATH) -> None:
+    """Structured HEARTBEAT/RECONNECT/PREFLIGHT audit line (stdout + logs/events.log)."""
+    line = f"{datetime.now(ET).isoformat()} {message}"
+    print(line, flush=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
 FILLS_PATH = Path("logs/fills.csv")
 AUDIT_FIELDS = [
     "timestamp_et", "mode", "bar_time_et", "close", "bid", "ask", "spread", "is_delayed",
@@ -73,7 +107,8 @@ def _ibkr_gld_qty(ib) -> float:
 def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
               risk_usd: float = config.RISK_USD_PER_TRADE,
               max_per_strat: int = config.MAX_SHARES_PER_STRATEGY,
-              max_spread: float = config.MAX_SPREAD_USD) -> dict:
+              max_spread: float = config.MAX_SPREAD_USD,
+              kill_path: Path = KILL_SWITCH_PATH, halt_all: bool = False) -> dict:
     df = fetch_gld_h1(ib, contract)
     if df.empty:
         raise RuntimeError("no closed H1 bars returned")
@@ -86,6 +121,19 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
     notes, events = [], []
     if quote["is_delayed"]:
         notes.append("delayed quote")
+    kill_active = kill_switch_active(kill_path)
+    # Reconcile PRE-cycle virtual target vs IBKR actual. (Comparing after new
+    # virtual entries would flag every simulated entry as a mismatch.)
+    current_qty = _ibkr_gld_qty(ib)
+    recon = reconcile_positions(current_qty, state.s0.signed_qty + state.s1.signed_qty)
+    if not recon["ok"]:
+        print(f"CRITICAL {recon['message']}", flush=True)
+        notes.append(recon["message"] + "; entries halted until resolved")
+    if kill_active:
+        notes.append("KILL_SWITCH_ACTIVE: new entries refused"
+                     + ("; exits/flatten also halted (--halt-all)" if halt_all else
+                        "; scheduled exits/flatten still allowed"))
+        events.append("KILL_SWITCH_ACTIVE")
 
     opened = []  # strategy names with a virtual entry opened this cycle
 
@@ -95,6 +143,9 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
 
     for name, pos in (("S0", state.s0), ("S1", state.s1)):
         prefix = name.lower()
+        if kill_active and halt_all:
+            notes.append(f"{prefix} position change halted by --halt-all")
+            continue
         if not pos.is_flat and is_friday_close(now_et):
             events.append(f"{prefix} FRIDAY_FLATTEN at {close}")
             pos.clear()
@@ -110,7 +161,11 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
             events.append(f"{prefix} opposite signal: virtual close & reverse at {close}")
             pos.clear()
         if sig != 0 and pos.is_flat:
-            if not entry_allowed(name, now_et):
+            if not recon["ok"]:
+                notes.append(f"{prefix} signal {sig:+d} blocked by reconciliation halt")
+            elif entries_blocked(kill_active, halt_all):
+                notes.append(f"{prefix} signal {sig:+d} blocked by KILL_SWITCH_ACTIVE")
+            elif not entry_allowed(name, now_et):
                 notes.append(f"{prefix} signal {sig:+d} outside ET entry window/Friday cutoff")
             else:
                 r = results[name]
@@ -123,15 +178,9 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
                     events.append(f"{prefix} virtual {'LONG' if sig > 0 else 'SHORT'} {qty} @ {close} "
                                   f"SL {r['sl']:.2f} TP {r['tp']:.2f}")
 
-    current_qty = _ibkr_gld_qty(ib)
-    pre_target = compute_net_delta(state, current_qty)["target_net"]
-    recon = reconcile_positions(current_qty, pre_target)
     hypothetical = "NOOP"
     fill_detail = ""
     if not recon["ok"]:
-        print(f"CRITICAL {recon['message']}", flush=True)
-        notes.append(recon["message"])
-        revert_opened()
         hypothetical = "HALTED (reconciliation mismatch; entries blocked)"
     else:
         net = compute_net_delta(state, current_qty)
@@ -239,33 +288,70 @@ def main(argv=None) -> int:
     ap.add_argument("--risk-usd", type=float, default=config.RISK_USD_PER_TRADE)
     ap.add_argument("--max-shares-per-strat", type=int, default=config.MAX_SHARES_PER_STRATEGY)
     ap.add_argument("--max-spread", type=float, default=config.MAX_SPREAD_USD)
+    ap.add_argument("--halt-all", action="store_true",
+                    help="with KILL_SWITCH present, also block exits/flatten (default: exits allowed)")
     args = ap.parse_args(argv)
 
     readonly = args.mode == "dry-run"
     state = BotState.load()
     ib = connect_ib(readonly=readonly)
+    session_errors: list = []
+
+    def _on_error(*a):
+        ints = [x for x in a if isinstance(x, int)]
+        strs = [x for x in a if isinstance(x, str)]
+        session_errors.append((ints[-1] if ints else "?", strs[-1] if strs else str(a)))
+
+    ib.errorEvent += _on_error
     try:
         contract = gld_contract(ib)
         print(f"Connected mode={args.mode} readonly={readonly} clientId={config.CLIENT_ID} "
               f"account={config.ACCOUNT_ID} risk_usd={args.risk_usd} "
-              f"max_per_strat={args.max_shares_per_strat} delay_offset={args.delay_offset_sec}s",
-              flush=True)
+              f"max_per_strat={args.max_shares_per_strat} delay_offset={args.delay_offset_sec}s "
+              f"halt_all={args.halt_all}", flush=True)
+        if args.mode == "live":
+            from src.preflight import collect_checks
+            checks = collect_checks(ib, contract, state, session_errors)
+            event_log("PREFLIGHT " + " | ".join(
+                f"{'PASS' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}" for c in checks))
+            cash_ok = next(c["ok"] for c in checks if c["name"].startswith("1_"))
+            write_ok = next(c["ok"] for c in checks if c["name"].startswith("2_"))
+            quote_ok = next(c["ok"] for c in checks if c["name"].startswith("3_"))
+            if not quote_ok:
+                event_log("PREFLIGHT_WARN: delayed_or_missing_quote (entries will be refused until real-time Network B is active)")
+            if not cash_ok or not write_ok:
+                event_log("PREFLIGHT_FAILED: cash buffer or Error 321 write-access check failed; refusing to start --live")
+                return 2
+        attempt = 0
         while True:
             try:
                 if not ib.isConnected():
                     raise ConnectionError("TWS disconnected; reconnecting")
                 row = run_cycle(ib, contract, state, mode=args.mode, risk_usd=args.risk_usd,
-                                max_per_strat=args.max_shares_per_strat, max_spread=args.max_spread)
+                                max_per_strat=args.max_shares_per_strat, max_spread=args.max_spread,
+                                halt_all=args.halt_all)
                 print(row, flush=True)
+                attempt = 0
+                event_log(f"HEARTBEAT cycle ok mode={args.mode} target_net={row['target_net']} "
+                          f"ibkr={row['current_ibkr_qty']}")
             except Exception as exc:
-                print(f"Cycle failed ({type(exc).__name__}: {exc}); reconnecting in 30s...", flush=True)
+                delay = backoff_delay(attempt)
+                event_log(f"RECONNECT pending attempt={attempt} backoff={delay}s after "
+                          f"{type(exc).__name__}: {exc}")
                 try:
                     ib.disconnect()
                 except Exception:
                     pass
-                time.sleep(30)
+                time.sleep(delay)
+                attempt += 1
                 ib = connect_ib(readonly=readonly)
+                ib.errorEvent += _on_error
                 contract = gld_contract(ib)
+                recon = reconcile_positions(_ibkr_gld_qty(ib),
+                                            state.s0.signed_qty + state.s1.signed_qty)
+                event_log(f"RECONNECT attempt={attempt} reconciled_ok={recon['ok']} "
+                          f"current={recon['current']} target={recon['target']}"
+                          + ("" if recon["ok"] else " CRITICAL mismatch: entries halted by cycle guards"))
                 if args.once:
                     raise
                 continue

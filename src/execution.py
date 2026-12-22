@@ -88,6 +88,15 @@ def check_pretrade_guards(*, symbol: str, account: str, target_net: float,
     return GuardResult(ok=not reasons, reasons=reasons)
 
 
+def plan_flatten(position_qty: float) -> dict:
+    """Delta needed to flatten a GLD position to 0 (dry-run planning helper)."""
+    qty = float(position_qty or 0)
+    if qty == 0:
+        return {"position": 0.0, "delta": 0.0, "action": None, "shares": 0}
+    return {"position": qty, "delta": -qty,
+            "action": "SELL" if qty > 0 else "BUY", "shares": int(round(abs(qty)))}
+
+
 def reconcile_positions(current_ibkr_qty: float, target_net: float) -> dict:
     """Startup/cycle reconciliation. Any mismatch halts entries (caller logs
     CRITICAL); exits remain possible."""

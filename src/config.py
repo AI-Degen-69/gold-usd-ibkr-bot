@@ -42,6 +42,8 @@ CASH_BUFFER_USD = 5000.0  # USD cash must stay >= this after any BUY (no margin 
 MAX_SPREAD_USD = 0.45  # hard entry gate in live/what-if modes
 MARKETABLE_OFFSET = 0.05  # $ beyond bid/ask for marketable limit orders
 ORDER_REF = "xau-ibkr-bot"
+KILL_SWITCH_PATH = "KILL_SWITCH"  # repo-root file; existence blocks new entries
+RECONNECT_BACKOFF_SEC = (5, 15, 30, 60)  # escalating reconnect delays, capped at last
 ALLOWED_SYMBOL = "GLD"
 ALLOWED_ACCOUNT = "U3314869"
 

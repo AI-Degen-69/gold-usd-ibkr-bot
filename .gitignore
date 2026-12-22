@@ -7,3 +7,4 @@ state.json
 .pytest_cache/
 data/
 logs/
+KILL_SWITCH
