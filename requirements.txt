@@ -1,0 +1,15 @@
+aeventkit==3.0.1
+anest-asyncio==2.0.0
+colorama==0.4.6
+ib_async==3.1.0
+iniconfig==2.3.1
+numpy==2.5.5
+packaging==26.4
+pandas==3.1.2
+pluggy==1.7.0
+protobuf==7.37.1
+Pygments==2.21.1
+pytest==9.2.0
+python-dateutil==4.0.0
+typing_extensions==4.16.0
+tzdata==2026.6

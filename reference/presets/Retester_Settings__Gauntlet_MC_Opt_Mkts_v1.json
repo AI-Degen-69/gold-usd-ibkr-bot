@@ -1,0 +1,195 @@
+{
+ "app": "alpha-minted",
+ "page": "retester",
+ "settings": {
+  "values": {
+   "mc_trades": true,
+   "mct_runs": 500,
+   "mct_shuffle": true,
+   "mct_skip": true,
+   "mct_skip_pct": 10,
+   "mct_resample": false,
+   "mct_cut_wins": true,
+   "mct_cut_wins_n": 3,
+   "mct_cut_losses": false,
+   "mct_cut_losses_n": 3,
+   "mct_cut_unit": "trades",
+   "mc_retest": true,
+   "mcr_runs": 50,
+   "mcr_history": true,
+   "mcr_history_prob": 20,
+   "mcr_history_atr": 10,
+   "mcr_params": true,
+   "mcr_params_prob": 20,
+   "mcr_params_change": 20,
+   "mcr_spread": true,
+   "mcr_spread_max": 1.5,
+   "mcr_slippage": true,
+   "mcr_slippage_max": 0.005,
+   "mcr_commission": false,
+   "mcr_commission_max": 1.5,
+   "mcr_start": true,
+   "mcr_start_max": 10,
+   "mcr_skip": false,
+   "mcr_skip_pct": 5,
+   "mcr_cut_wins": false,
+   "mcr_cut_wins_n": 3,
+   "mcr_cut_losses": false,
+   "mcr_cut_losses_n": 3,
+   "mcr_cut_unit": "trades",
+   "opt_profile": true,
+   "op_change": 20,
+   "op_steps": 4,
+   "walk_forward": false,
+   "wf_runs": 5,
+   "wf_oos_pct": 25,
+   "wf_anchored": false,
+   "wf_candidates": 20,
+   "wf_fitness": "ret_dd",
+   "wf_matrix": false,
+   "wfm_runs": [
+    3,
+    5,
+    8
+   ],
+   "wfm_oos": [
+    20,
+    30
+   ],
+   "wfm_candidates": 10,
+   "wfm_cell_profitable_pct": 60,
+   "wfm_cell_wfe": 50,
+   "markets": true,
+   "market_list": [],
+   "mk_min_trades": 50,
+   "mk_min_pf": 1.05,
+   "mk_min_ret_dd": 0,
+   "consistency": true,
+   "cons_periods": 6,
+   "seed": 1,
+   "keep_curves": 25
+  },
+  "filters": [
+   {
+    "test": "mc_trades",
+    "metric": "net_profit",
+    "level": 95,
+    "op": ">=",
+    "value": 0,
+    "relative": false
+   },
+   {
+    "test": "mc_trades",
+    "metric": "max_dd_pct",
+    "level": 95,
+    "op": "<=",
+    "value": 200,
+    "relative": true
+   },
+   {
+    "test": "mc_retest",
+    "metric": "profit_factor",
+    "level": 95,
+    "op": ">=",
+    "value": 1.05,
+    "relative": false
+   },
+   {
+    "test": "mc_retest",
+    "metric": "ret_dd",
+    "level": 95,
+    "op": ">=",
+    "value": 35,
+    "relative": true
+   },
+   {
+    "test": "opt_profile",
+    "metric": "profitable_pct",
+    "level": 95,
+    "op": ">=",
+    "value": 75,
+    "relative": false
+   },
+   {
+    "test": "walk_forward",
+    "metric": "profitable_runs_pct",
+    "level": 95,
+    "op": ">=",
+    "value": 60,
+    "relative": false,
+    "off": true
+   },
+   {
+    "test": "walk_forward",
+    "metric": "wfe",
+    "level": 95,
+    "op": ">=",
+    "value": 50,
+    "relative": false,
+    "off": true
+   },
+   {
+    "test": "wf_matrix",
+    "metric": "passed_pct",
+    "level": 95,
+    "op": ">=",
+    "value": 50,
+    "relative": false,
+    "off": true
+   },
+   {
+    "test": "markets",
+    "metric": "passed_pct",
+    "level": 95,
+    "op": ">=",
+    "value": 50,
+    "relative": false
+   },
+   {
+    "test": "consistency",
+    "metric": "profitable_periods_pct",
+    "level": 95,
+    "op": ">=",
+    "value": 65,
+    "relative": false
+   },
+   {
+    "test": "consistency",
+    "metric": "best_period_share",
+    "level": 95,
+    "op": "<=",
+    "value": 60,
+    "relative": false
+   }
+  ],
+  "wfmRuns": "3, 5, 8",
+  "wfmOos": "20, 30",
+  "markets": [
+   {
+    "symbol": "GBPUSD",
+    "timeframe": "*",
+    "start": "",
+    "end": ""
+   },
+   {
+    "symbol": "*",
+    "timeframe": "M30",
+    "start": "",
+    "end": ""
+   },
+   {
+    "symbol": "*",
+    "timeframe": "H4",
+    "start": "",
+    "end": ""
+   },
+   {
+    "symbol": "USDJPY",
+    "timeframe": "*",
+    "start": "",
+    "end": ""
+   }
+  ],
+  "minPass": 100
+ }
+}

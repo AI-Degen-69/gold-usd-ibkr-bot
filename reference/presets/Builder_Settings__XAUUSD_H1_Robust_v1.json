@@ -1,0 +1,301 @@
+{
+ "app": "alpha-minted",
+ "page": "builder",
+ "settings": {
+  "v": 5,
+  "symbol": "XAUUSD",
+  "timeframe": "H1",
+  "direction": "both",
+  "symmetric": true,
+  "mode": "genetic",
+  "maxGenerated": 5000,
+  "maxAccepted": 100,
+  "runUntilStopped": false,
+  "freshAfter": 5,
+  "oos": 20,
+  "val": 20,
+  "seed": 42,
+  "fixedSeed": false,
+  "databank": "Builder",
+  "indicators": [
+   "SMA",
+   "EMA",
+   "KAMA",
+   "LinReg",
+   "SuperTrend",
+   "ADX",
+   "ATRStop",
+   "Keltner",
+   "HighestLowest",
+   "Bollinger",
+   "WPR",
+   "ROC",
+   "ZScore",
+   "MACDV",
+   "RSI",
+   "EfficiencyRatio",
+   "Choppiness",
+   "ATRPercent",
+   "ATRPercentRank",
+   "AvgVolume",
+   "VWAP",
+   "ForceIndex",
+   "VolumeOsc",
+   "Pivots",
+   "SessionOHLC",
+   "InsideBar",
+   "OutsideBar",
+   "RangeATR",
+   "CloseLocation",
+   "NR7",
+   "HourOfDay",
+   "DayOfWeek",
+   "MinuteOfHour",
+   "BOS",
+   "PrevWeek",
+   "Hurst",
+   "RSquared"
+  ],
+  "comparisons": [
+   ">",
+   "<",
+   "crosses_above",
+   "crosses_below",
+   "rising",
+   "falling"
+  ],
+  "minCond": 1,
+  "maxCond": 2,
+  "period": [
+   10,
+   100
+  ],
+  "maxShift": 1,
+  "useCrosses": true,
+  "orderTypes": [
+   "market",
+   "stop"
+  ],
+  "slTypes": [
+   "atr"
+  ],
+  "slPips": [
+   20,
+   150
+  ],
+  "slAtr": [
+   1.5,
+   3.5
+  ],
+  "tpTypes": [
+   "rr",
+   "atr"
+  ],
+  "tpPips": [
+   20,
+   300
+  ],
+  "tpAtr": [
+   2,
+   6
+  ],
+  "tpRr": [
+   1.5,
+   4
+  ],
+  "exitOnOpposite": true,
+  "trailTypes": [
+   "off"
+  ],
+  "trailPips": [
+   15,
+   100
+  ],
+  "trailAtr": [
+   1,
+   4
+  ],
+  "beTypes": [
+   "off"
+  ],
+  "bePips": [
+   10,
+   60
+  ],
+  "beAtr": [
+   0.5,
+   2.5
+  ],
+  "balance": 10000,
+  "lots": 0.1,
+  "commission": 3.5,
+  "spreadFactor": 1.2,
+  "slippage": 0.01,
+  "leverage": 100,
+  "population": 100,
+  "generations": 15,
+  "islands": 5,
+  "migrateEvery": 5,
+  "migrationRate": 10,
+  "crossover": 70,
+  "mutation": 30,
+  "elite": 2,
+  "tournament": 3,
+  "decimation": 2,
+  "freshBlood": 10,
+  "restartAfter": 5,
+  "startAgain": true,
+  "fitnessMetric": "ret_dd",
+  "useTemplates": false,
+  "templateIds": [],
+  "filtersMin": 1,
+  "filtersMax": 2,
+  "filterTfs": [
+   ""
+  ],
+  "history": "all",
+  "from": "2020-07-01",
+  "to": "",
+  "accountType": "hedged",
+  "prices": [
+   "Close",
+   "Open",
+   "High",
+   "Low"
+  ],
+  "slPct": [
+   0.3,
+   2
+  ],
+  "tpPct": [
+   0.5,
+   4
+  ],
+  "maxBars": "0, 0, 24, 48, 72",
+  "trailStart": [
+   0,
+   100
+  ],
+  "beLock": [
+   0,
+   5
+  ],
+  "exitRulePct": 0,
+  "exitRuleMax": 1,
+  "orderOffsets": [
+   "none",
+   "atr"
+  ],
+  "offAtr": [
+   0.1,
+   0.5
+  ],
+  "offPips": [
+   2,
+   20
+  ],
+  "expiry": [
+   1,
+   6
+  ],
+  "ambiguity": "SL_FIRST",
+  "sessions": [
+   "all",
+   "london",
+   "new_york",
+   "london_new_york"
+  ],
+  "search": {
+   "quick": true,
+   "robust": true,
+   "evolve": false,
+   "precheck": false,
+   "both": true,
+   "nodup": true
+  },
+  "risk": {
+   "lot_mode": "risk_money",
+   "risk_value": 100,
+   "max_lots": 50,
+   "trade_from": 0,
+   "trade_to": 1440,
+   "no_entry_friday_after": 1200,
+   "close_friday_at": 1320,
+   "close_daily_at": -1,
+   "max_trades_per_day": 0,
+   "daily_loss_type": "off",
+   "daily_loss": 5,
+   "daily_profit_type": "off",
+   "daily_profit": 2,
+   "daily_basis": "initial",
+   "max_dd_type": "off",
+   "max_dd": 10,
+   "max_dd_trailing": false,
+   "profit_target_type": "off",
+   "profit_target": 10,
+   "min_hold_minutes": 0,
+   "consistency_on": false,
+   "consistency_pct": 30,
+   "consistency_withdrawal": 1000,
+   "consistency_days": 14,
+   "news_filter": false,
+   "news_impact": "high",
+   "news_before": 30,
+   "news_after": 30,
+   "news_close": false,
+   "news_currencies": "",
+   "max_spread_pips": -1,
+   "max_slippage_pips": -1,
+   "magic_as_comment": true
+  },
+  "criteria": [
+   {
+    "metric": "trades",
+    "segment": "is",
+    "op": ">=",
+    "value": 150,
+    "auto": false
+   },
+   {
+    "metric": "profit_factor",
+    "segment": "is",
+    "op": ">=",
+    "value": 1.3
+   },
+   {
+    "metric": "ret_dd",
+    "segment": "is",
+    "op": ">=",
+    "value": 3.5,
+    "auto": false
+   },
+   {
+    "metric": "profitable_12m",
+    "segment": "is",
+    "op": ">=",
+    "value": 70
+   },
+   {
+    "metric": "trades",
+    "segment": "val",
+    "op": ">=",
+    "value": 30,
+    "auto": false
+   },
+   {
+    "metric": "ret_dd",
+    "segment": "val",
+    "op": ">=",
+    "value": 1,
+    "auto": false
+   },
+   {
+    "metric": "profit_factor",
+    "segment": "val",
+    "op": ">=",
+    "value": 1.15,
+    "auto": false
+   }
+  ]
+ }
+}
