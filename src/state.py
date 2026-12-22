@@ -38,14 +38,17 @@ class VirtualPosition:
 class BotState:
     s0: VirtualPosition = field(default_factory=VirtualPosition)
     s1: VirtualPosition = field(default_factory=VirtualPosition)
+    last_processed_bar_time: str | None = None  # ISO ET; duplicate-bar idempotency guard
 
     def to_dict(self) -> dict:
-        return {"s0": asdict(self.s0), "s1": asdict(self.s1)}
+        return {"s0": asdict(self.s0), "s1": asdict(self.s1),
+                "last_processed_bar_time": self.last_processed_bar_time}
 
     @classmethod
     def from_dict(cls, d: dict) -> "BotState":
         return cls(s0=VirtualPosition(**(d.get("s0") or {})),
-                   s1=VirtualPosition(**(d.get("s1") or {})))
+                   s1=VirtualPosition(**(d.get("s1") or {})),
+                   last_processed_bar_time=d.get("last_processed_bar_time"))
 
     def save(self, path: Path = STATE_PATH) -> None:
         path = Path(path)

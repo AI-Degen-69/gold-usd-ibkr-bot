@@ -194,6 +194,58 @@ def test_check_live_ready_exit_codes(tmp_path, monkeypatch):
     assert mod.main() == 1
 
 
+def _et_dt(h, m, s):
+    return pd.Timestamp(2026, 12, 22, h, m, s, tz="America/New_York").to_pydatetime()
+
+
+def test_next_wake_examples_from_audit():
+    # The exact drift cases from the soak audit.
+    assert bot.next_wake(_et_dt(15, 17, 25), 915) == _et_dt(16, 15, 15)
+    assert bot.sleep_seconds(_et_dt(15, 17, 25), 915) == 3470
+    assert bot.next_wake(_et_dt(15, 0, 18), 10) == _et_dt(16, 0, 10)
+    assert bot.sleep_seconds(_et_dt(15, 0, 18), 10) == 3592
+
+
+def test_next_wake_zero_cumulative_drift():
+    # Consecutive cycles (each finishing ~10s after its wake) stay anchored
+    # at :15:15 / :00:10 forever — no +15min/hour drift.
+    now = _et_dt(15, 17, 25)
+    for _ in range(5):
+        wake = bot.next_wake(now, 915)
+        assert (wake.minute, wake.second) == (15, 15)
+        assert (wake - wake.replace(minute=0, second=0, microsecond=0)).total_seconds() == 915
+        now = wake + pd.Timedelta(seconds=10).to_pytimedelta()
+    now = _et_dt(15, 0, 18)
+    for _ in range(5):
+        wake = bot.next_wake(now, 10)
+        assert (wake.minute, wake.second) == (0, 10)
+        now = wake + pd.Timedelta(seconds=10).to_pytimedelta()
+
+
+def test_next_wake_boundary_floor():
+    # 1s before the anchored wake: floor pushes to the next hour, never busy-loops.
+    assert bot.sleep_seconds(_et_dt(16, 15, 14), 915) >= 5
+    assert bot.next_wake(_et_dt(16, 15, 14), 915) == _et_dt(17, 15, 15)
+
+
+def test_duplicate_bar_noop_same_bar(tmp_path, monkeypatch):
+    fake_ib = _patch_cycle_env(monkeypatch, tmp_path)
+    dry_state = tmp_path / "state_dry.json"
+    state = BotState.load(dry_state)
+    contract = SimpleNamespace(symbol="GLD")
+    bot.run_cycle(fake_ib, contract, state, mode="dry-run",
+                  kill_path=tmp_path / "nope", state_path=dry_state)
+    assert state.s1.side == 1 and state.last_processed_bar_time is not None
+    qty_after_cycle1 = state.s1.qty
+    row2 = bot.run_cycle(fake_ib, contract, state, mode="dry-run",
+                         kill_path=tmp_path / "nope", state_path=dry_state)
+    assert "NOOP_SAME_BAR" in row2["notes"]
+    assert row2["hypothetical_order"] == "NOOP_SAME_BAR"
+    assert state.s1.side == 1 and state.s1.qty == qty_after_cycle1  # no re-trigger
+    # Persisted across reload.
+    assert BotState.load(dry_state).last_processed_bar_time == state.last_processed_bar_time
+
+
 def test_preflight_verdict_fails_error_2188_and_321_and_cash_and_recon():
     checks = make_checks(cash_usd=100.0, had_error_321=True, quote=GREEN_QUOTE,
                          had_error_2188=True, ibkr_qty=4, target_net=0)

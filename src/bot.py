@@ -125,6 +125,13 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
     notes, events = [], []
     if quote["is_delayed"]:
         notes.append("delayed quote")
+    # Duplicate-bar idempotency: same latest closed bar as last cycle -> NOOP.
+    duplicate_bar = (state.last_processed_bar_time is not None
+                     and state.last_processed_bar_time == bar_time.isoformat())
+    if duplicate_bar:
+        notes.append(f"NOOP_SAME_BAR bar_time={bar_time.isoformat()} already processed; "
+                     "skipping signal/entry re-evaluation")
+        events.append("NOOP_SAME_BAR")
     kill_active = kill_switch_active(kill_path)
     # Reconcile PRE-cycle virtual target vs IBKR actual. (Comparing after new
     # virtual entries would flag every simulated entry as a mismatch.)
@@ -151,7 +158,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
         for n in opened:
             getattr(state, n.lower()).clear()
 
-    for name, pos in (("S0", state.s0), ("S1", state.s1)):
+    for name, pos in (() if duplicate_bar else (("S0", state.s0), ("S1", state.s1))):
         prefix = name.lower()
         if kill_active and halt_all:
             notes.append(f"{prefix} position change halted by --halt-all")
@@ -190,7 +197,9 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
 
     hypothetical = "NOOP"
     fill_detail = ""
-    if recon_halts:
+    if duplicate_bar:
+        hypothetical = "NOOP_SAME_BAR"
+    elif recon_halts:
         hypothetical = "HALTED (reconciliation mismatch; entries blocked)"
     else:
         net = compute_net_delta(state, current_qty)
@@ -261,6 +270,8 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
         "delta": net["delta"], "hypothetical_order": hypothetical,
         "strategy_events": "; ".join(events), "notes": "; ".join(notes),
     }
+    if not duplicate_bar:
+        state.last_processed_bar_time = bar_time.isoformat()
     state.save(state_path)
     _append_csv(AUDIT_PATH, AUDIT_FIELDS, row)
     return row
@@ -273,12 +284,35 @@ def pd_to_et(value) -> datetime:
     return ts.astimezone(ET)
 
 
+MIN_WAKE_FLOOR_SEC = 5
+
+
+def next_wake(now_et: datetime, delay_offset_sec: int) -> datetime:
+    """Clock-anchored next wake: top-of-hour + offset, advanced past `now`.
+
+    Anchoring to the clock hour (not now+3600+offset) gives zero cumulative
+    drift. A <5s gap is pushed to the next hour so the loop never busy-spins
+    on the boundary.
+    """
+    hour_start = now_et.replace(minute=0, second=0, microsecond=0)
+    target = hour_start + timedelta(seconds=delay_offset_sec)
+    while target <= now_et:
+        target += timedelta(hours=1)
+    if (target - now_et).total_seconds() < MIN_WAKE_FLOOR_SEC:
+        target += timedelta(hours=1)
+    return target
+
+
+def sleep_seconds(now_et: datetime, delay_offset_sec: int) -> float:
+    return (next_wake(now_et, delay_offset_sec) - now_et).total_seconds()
+
+
 def sleep_until_next_cycle(offset_sec: int) -> None:
-    now = datetime.now(ET).replace(second=0, microsecond=0)
-    nxt = now + timedelta(hours=1) + timedelta(seconds=offset_sec)
-    wait = (nxt - datetime.now(ET)).total_seconds()
+    now = datetime.now(ET)
+    wake = next_wake(now, offset_sec)
+    wait = (wake - now).total_seconds()
     if wait > 0:
-        print(f"Sleeping {wait:.0f}s until next H1 cycle...", flush=True)
+        print(f"Sleeping {wait:.0f}s until next H1 cycle at {wake.isoformat()}...", flush=True)
         time.sleep(wait)
 
 

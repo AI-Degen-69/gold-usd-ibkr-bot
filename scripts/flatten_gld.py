@@ -58,6 +58,7 @@ def main(argv=None) -> int:
         state = BotState.load()
         state.s0.clear()
         state.s1.clear()
+        state.last_processed_bar_time = None
         state.save()
         from datetime import datetime
         _append_csv(FILLS_PATH, FILLS_FIELDS, {
