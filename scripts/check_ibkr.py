@@ -25,13 +25,33 @@ def fmt(v):
     return "n/a" if v is None or (isinstance(v, float) and pd.isna(v)) else f"{v:.4f}"
 
 
+def num(v):
+    """Ticker fields arrive as None or NaN before data flows; normalize both."""
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if pd.isna(f) else f
+
+
 def main() -> int:
     ib = IB()
     errors = []
 
-    def on_error(req_id, error_time, error_code, error_string, contract):
-        errors.append((error_code, error_string))
-        print(f"IBKR_ERROR code={error_code} msg={error_string!r}")
+    INFO_CODES = {2104, 2106, 2107, 2108, 2158}  # farm OK / connection-state notices
+
+    def on_error(*args):
+        # ib_async 3.1 errorEvent emits (reqId, errorCode, errorString, contract);
+        # older builds insert errorTime. Pick the int code / str message positionally robustly.
+        ints = [a for a in args if isinstance(a, int)]
+        strs = [a for a in args if isinstance(a, str)]
+        code = ints[-1] if ints else "?"
+        msg = strs[-1] if strs else str(args)
+        errors.append((code, msg))
+        if code not in INFO_CODES:
+            print(f"IBKR_ERROR code={code} msg={msg!r}")
 
     ib.errorEvent += on_error
     print(f"Connecting host={config.TWS_HOST} port={config.TWS_PORT} "
@@ -46,7 +66,8 @@ def main() -> int:
         return 1
 
     try:
-        print(f"Connected. Server version={getattr(ib, 'serverVersion', lambda: 'n/a')()}")
+        _sv = getattr(ib, "serverVersion", "n/a")
+        print(f"Connected. Server version={_sv() if callable(_sv) else _sv}")
         print(f"Managed accounts: {ib.managedAccounts()}")
 
         acct = {a.tag: a.value for a in ib.accountSummary()
@@ -68,13 +89,19 @@ def main() -> int:
         print(f"Contract: {contract}")
 
         ticker = ib.reqMktData(contract, "", False, False)
-        ib.sleep(3)
-        bid, ask = ticker.bid, ticker.ask
-        spread = (ask - bid) if (bid and ask and bid > 0 and ask > 0) else None
-        print(f"GLD snapshot bid={fmt(float(bid)) if bid == bid else 'n/a'} "
-              f"ask={fmt(float(ask)) if ask == ask else 'n/a'} "
-              f"spread={fmt(float(spread)) if spread is not None else 'n/a'} "
-              f"last={fmt(float(ticker.last)) if ticker.last == ticker.last else 'n/a'}")
+        ib.sleep(5)
+        if num(ticker.bid) is None and num(ticker.ask) is None:
+            # No real-time snapshot (common without a live-data subscription):
+            # retry once on delayed data (type 3) so the probe still reports a spread.
+            print("No live bid/ask after 5s; retrying snapshot with delayed market data (type=3)")
+            ib.cancelMktData(contract)
+            ib.reqMarketDataType(3)
+            ticker = ib.reqMktData(contract, "", False, False)
+            ib.sleep(5)
+        bid, ask = num(ticker.bid), num(ticker.ask)
+        spread = (ask - bid) if (bid is not None and ask is not None) else None
+        print(f"GLD snapshot bid={fmt(bid)} ask={fmt(ask)} "
+              f"spread={fmt(spread)} last={fmt(num(ticker.last))}")
         mdt = getattr(ticker, "marketDataType", None)
         print(f"Market-data type reported by ticker: {mdt!r} "
               f"(1=real-time live, 2=frozen, 3=delayed, 4=delayed-frozen; "
@@ -84,7 +111,7 @@ def main() -> int:
             contract, endDateTime="", durationStr="90 D",
             barSizeSetting="1 hour", whatToShow="TRADES", useRTH=False,
             formatDate=1, keepUpToDate=False, timeout=60)
-        df = util.df(bars)
+        df = util.pandasDf(bars)  # util.df() needs polars in ib_async 3.x; pandasDf avoids the dep
         print(f"H1 bars received: {len(df)}")
         if df.empty:
             print("No bars returned; cannot evaluate signals.")
