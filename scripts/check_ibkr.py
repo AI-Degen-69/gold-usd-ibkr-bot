@@ -16,6 +16,7 @@ from ib_async import IB, Stock, util
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config
+from src.ibkr import get_quote
 from src.strategies import evaluate_s0, evaluate_s1
 
 ET = config.ET
@@ -88,24 +89,13 @@ def main() -> int:
         ib.qualifyContracts(contract)
         print(f"Contract: {contract}")
 
-        ticker = ib.reqMktData(contract, "", False, False)
-        ib.sleep(5)
-        if num(ticker.bid) is None and num(ticker.ask) is None:
-            # No real-time snapshot (common without a live-data subscription):
-            # retry once on delayed data (type 3) so the probe still reports a spread.
-            print("No live bid/ask after 5s; retrying snapshot with delayed market data (type=3)")
-            ib.cancelMktData(contract)
-            ib.reqMarketDataType(3)
-            ticker = ib.reqMktData(contract, "", False, False)
-            ib.sleep(5)
-        bid, ask = num(ticker.bid), num(ticker.ask)
-        spread = (ask - bid) if (bid is not None and ask is not None) else None
-        print(f"GLD snapshot bid={fmt(bid)} ask={fmt(ask)} "
-              f"spread={fmt(spread)} last={fmt(num(ticker.last))}")
-        mdt = getattr(ticker, "marketDataType", None)
-        print(f"Market-data type reported by ticker: {mdt!r} "
-              f"(1=real-time live, 2=frozen, 3=delayed, 4=delayed-frozen; "
-              f"None = not reported by this snapshot)")
+        # Shared streaming-quote helper: live bid/ask first, delayed fields
+        # (delayedBid/delayedAsk/delayedLast/marketPrice) as fallback.
+        q = get_quote(ib, contract, wait_sec=5)
+        print(f"GLD quote bid={fmt(q['bid'])} ask={fmt(q['ask'])} "
+              f"spread={fmt(q['spread'])} last={fmt(q['last'])} "
+              f"is_delayed={q['is_delayed']} source={q['source']} "
+              f"market_data_type={q['market_data_type']!r}")
 
         bars = ib.reqHistoricalData(
             contract, endDateTime="", durationStr="90 D",

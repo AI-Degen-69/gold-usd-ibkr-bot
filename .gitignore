@@ -5,3 +5,5 @@ __pycache__/
 *.log
 state.json
 .pytest_cache/
+data/
+logs/
