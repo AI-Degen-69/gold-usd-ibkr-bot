@@ -63,8 +63,8 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowLabel, onRowClic
 
   return (
     <div className={cx('scroll-thin overflow-x-auto', className)}>
-      <div role="table" aria-label={label} aria-rowcount={sorted.length + 1} style={{ minWidth }}>
-        <div role="row" className="grid items-center border-b border-line pb-3" style={{ gridTemplateColumns: grid }}>
+      <div role="table" aria-label={label} aria-rowcount={sorted.length + 1} style={minWidth ? { minWidth } : undefined}>
+        <div role="row" className="grid items-center gap-x-4 border-b border-line pb-3" style={{ gridTemplateColumns: grid }}>
           {columns.map((c) => {
             const active = sort.key === c.key
             const right = c.align === 'right'
@@ -106,9 +106,9 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowLabel, onRowClic
             onClick={onRowClick && (() => onRowClick(row))}
             onKeyDown={onRowClick && ((e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), onRowClick(row)))}
             className={cx(
-              'tnum group relative grid h-[52px] items-center border-b border-line font-mono text-[14.5px] outline-none',
+              'tnum group relative grid h-[52px] items-center gap-x-4 border-b border-line font-mono text-[14.5px] outline-none',
               onRowClick && 'cursor-pointer',
-              'before:pointer-events-none before:absolute before:-inset-x-3 before:inset-y-0 before:rounded-[3px] before:bg-fg before:opacity-0 before:transition-opacity before:duration-200',
+              'before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0 before:rounded-[3px] before:bg-fg before:opacity-0 before:transition-opacity before:duration-200',
               'hover:before:opacity-[0.045] focus-visible:before:opacity-[0.07]',
             )}
             style={{ gridTemplateColumns: grid }}

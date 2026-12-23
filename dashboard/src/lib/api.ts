@@ -43,6 +43,7 @@ export type FlattenPreview = {
 
 export type FlattenResult = {
   ok: boolean
+  kill_switch?: boolean
   error?: string
   status?: string | null
   output?: string

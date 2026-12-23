@@ -19,7 +19,7 @@ def env(tmp_path, monkeypatch):
     dist.mkdir()
     paths = SimpleNamespace(
         tmp=tmp_path, logs=logs, data=data, dist=dist,
-        lock=logs / "bot.lock", audit=logs / "audit.csv", fills=logs / "fills.csv",
+        lock=logs / "bot.lock", meta=logs / "bot.meta.json", audit=logs / "audit.csv", fills=logs / "fills.csv",
         events=logs / "events.log", daemon_dry=logs / "daemon.log",
         daemon_live=logs / "daemon_live.log", kill=tmp_path / "KILL_SWITCH",
         state_live=tmp_path / "state.json", state_dry=tmp_path / "state_dry.json",
@@ -34,6 +34,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "STATE_DRY", paths.state_dry)
     monkeypatch.setattr(api, "KILL_SWITCH", paths.kill)
     monkeypatch.setattr(api, "LOCK_FILE", paths.lock)
+    monkeypatch.setattr(api, "BOT_META", paths.meta)
     monkeypatch.setattr(api, "AUDIT_CSV", paths.audit)
     monkeypatch.setattr(api, "FILLS_CSV", paths.fills)
     monkeypatch.setattr(api, "EVENTS_LOG", paths.events)
@@ -463,3 +464,94 @@ def test_loopback_and_client_id_constants():
     assert api.HOST == "127.0.0.1" and api.PORT == 8765
     assert api.DASH_CLIENT_ID == "51"
     assert api.DASH_CLIENT_ID not in ("50", "42")
+
+
+def test_stop_keeps_lock_when_terminate_fails(env, monkeypatch):
+    pid = os.getpid()
+    env.lock.write_text(str(pid))
+    env.meta.write_text(json.dumps({"pid": pid, "mode": "live", "started_at": "2026-12-23T00:00:00+00:00"}))
+    monkeypatch.setattr(api, "terminate_pid", lambda p: False)
+    r = env.client.post("/api/bot/stop")
+    assert r.status_code == 200
+    assert r.json()["stopped"] is False
+    assert env.lock.exists()
+    assert env.meta.exists()
+
+
+def test_detect_mode_reads_bot_meta_over_stale_events_log(env, monkeypatch):
+    env.events.write_text("2026-12-22T17:15:26-05:00 HEARTBEAT cycle ok mode=dry-run target_net=0 ibkr=0\n")
+    calls = []
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            calls.append(args)
+            self.pid = os.getpid()
+
+    monkeypatch.setattr(api.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(api, "run_preflight", lambda: {"ready": True, "failing": [], "checks": [], "output": ""})
+    r = env.client.post("/api/bot/start", json={"mode": "live"})
+    assert r.status_code == 200
+    assert env.meta.exists()
+    meta = json.loads(env.meta.read_text())
+    assert meta["pid"] == os.getpid() and meta["mode"] == "live"
+    assert api.detect_mode(True) == "live"
+    status = env.client.get("/api/status").json()
+    assert status["mode"] == "live"
+    assert status["state_source"] == "state.json"
+
+
+def test_flatten_live_auto_enables_kill_switch(env, monkeypatch):
+    assert not env.kill.exists()
+    saw_kill_switch_before_script = {}
+
+    def fake_run(script, args, timeout):
+        saw_kill_switch_before_script["exists"] = env.kill.exists()
+        out = ("GLD position on U3314869: 1 shares\n"
+               "Live flatten telemetry: {'mode': 'live', 'action': 'SELL', 'qty': 1, "
+               "'status': 'Filled', 'avg_fill_price': 329.0, 'filled_qty': 1}\n")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(api, "_run_script", fake_run)
+    r = env.client.post("/api/bot/flatten", json={"confirm": "FLATTEN_GLD"})
+    assert r.status_code == 200
+    d = r.json()
+    assert saw_kill_switch_before_script["exists"] is True
+    assert env.kill.exists()
+    assert d["kill_switch"] is True
+
+
+def test_pack_trades_and_live_metrics_collapse_duplicate_timestamps():
+    ts_same = "2026-12-18T15:00:00-05:00"
+    ts_next = "2026-12-21T11:00:00-05:00"
+    trades = [
+        {"strategy": "S0", "side": 1, "qty": 2, "entry_time": "2026-12-18T10:00:00-05:00",
+         "entry_price": 300.0, "exit_time": ts_same, "exit_price": 305.0,
+         "exit_reason": "FRIDAY_FLATTEN", "bars_held": 5, "gross_pnl": 10.0,
+         "commission": 2.6, "net_pnl": 7.4},
+        {"strategy": "S1", "side": -1, "qty": 2, "entry_time": "2026-12-18T11:00:00-05:00",
+         "entry_price": 302.0, "exit_time": ts_same, "exit_price": 305.0,
+         "exit_reason": "FRIDAY_FLATTEN", "bars_held": 4, "gross_pnl": -6.0,
+         "commission": 2.6, "net_pnl": -8.6},
+        {"strategy": "S0", "side": 1, "qty": 1, "entry_time": "2026-12-21T09:00:00-05:00",
+         "entry_price": 305.0, "exit_time": ts_next, "exit_price": 310.0,
+         "exit_reason": "TP", "bars_held": 2, "gross_pnl": 5.0,
+         "commission": 2.6, "net_pnl": 2.4},
+    ]
+    packed = api._pack_trades(trades)
+    assert len(packed["equity_curve"]) == 2
+    assert packed["equity_curve"][0] == {"t": ts_same, "equity": -1.2}
+    assert packed["equity_curve"][1] == {"t": ts_next, "equity": 1.2}
+
+    # Same-timestamp fill + mark in live metrics collapses to final point at that timestamp.
+    fills = [
+        {"timestamp_et": ts_same, "mode": "live", "delta": "2",
+         "fill_price": "300", "commission": "1.30", "status": "Filled"},
+    ]
+    audit = [
+        {"timestamp_et": ts_same, "mode": "live", "close": "301", "spread": "0.10"},
+    ]
+    live = api.compute_live_metrics(fills, audit)
+    assert len(live["equity_curve"]) == 1
+    assert live["equity_curve"][0]["t"] == ts_same
+    assert live["equity_curve"][0]["equity"] == pytest.approx(0.7)
+

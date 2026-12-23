@@ -8,6 +8,7 @@ Routine polling reads local files only (state, logs, cache).
 
 import ast
 import csv
+import json
 import math
 import os
 import re
@@ -34,6 +35,7 @@ STATE_LIVE = REPO_ROOT / "state.json"
 STATE_DRY = REPO_ROOT / "state_dry.json"
 KILL_SWITCH = REPO_ROOT / "KILL_SWITCH"
 LOCK_FILE = LOGS_DIR / "bot.lock"
+BOT_META = LOGS_DIR / "bot.meta.json"
 AUDIT_CSV = LOGS_DIR / "audit.csv"
 FILLS_CSV = LOGS_DIR / "fills.csv"
 EVENTS_LOG = LOGS_DIR / "events.log"
@@ -133,9 +135,23 @@ def latest_heartbeat() -> str | None:
     return None
 
 
+def _read_bot_meta() -> dict | None:
+    try:
+        data = json.loads(Path(BOT_META).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def detect_mode(running: bool) -> str:
     if not running:
         return "stopped"
+    pid = read_lock_pid()
+    meta = _read_bot_meta()
+    if meta and pid is not None and meta.get("pid") == pid:
+        mode = meta.get("mode")
+        if mode in ("live", "dry-run"):
+            return mode
     for line in reversed(_tail_lines(EVENTS_LOG, 400)):
         m = re.search(r"mode=(live|dry-run)", line)
         if m:
@@ -274,6 +290,9 @@ def terminate_pid(pid: int, wait: float = 5.0) -> bool:
                 time.sleep(0.2)
             if pid_alive(pid):
                 os.kill(pid, signal.SIGTERM)
+                term_deadline = time.time() + 2.0
+                while time.time() < term_deadline and pid_alive(pid):
+                    time.sleep(0.1)
         else:
             os.kill(pid, signal.SIGTERM)
             deadline = time.time() + wait
@@ -284,6 +303,17 @@ def terminate_pid(pid: int, wait: float = 5.0) -> bool:
     except OSError:
         pass
     return not pid_alive(pid)
+
+
+def _collapse_curve(curve: list[dict]) -> list[dict]:
+    """Collapse consecutive equity-curve points that share the exact same timestamp t."""
+    collapsed: list[dict] = []
+    for pt in curve:
+        if collapsed and collapsed[-1]["t"] == pt["t"]:
+            collapsed[-1] = pt
+        else:
+            collapsed.append(pt)
+    return collapsed
 
 
 def _sort_key(ts: str) -> str:
@@ -379,6 +409,7 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
             "realized": round(realized_gross - commissions, 2),
             "unrealized": round(unreal, 2),
         })
+    curve = _collapse_curve(curve)
     if len(curve) > 400:
         step = (len(curve) - 1) / 399
         curve = [curve[round(i * step)] for i in range(400)]
@@ -434,6 +465,7 @@ def _pack_trades(trades: list[dict], max_points: int = 400) -> dict:
             "commission": round(float(t["commission"]), 2),
             "net_pnl": round(float(t["net_pnl"]), 2),
         })
+    curve = _collapse_curve(curve)
     if len(curve) > max_points:
         step = (len(curve) - 1) / (max_points - 1)
         curve = [curve[round(i * step)] for i in range(max_points)]
@@ -478,7 +510,7 @@ def attach_live_window(sim: dict, live: dict) -> None:
             if _sort_key(t["exit_time"]) >= start_key:
                 cum += t["net_pnl"]
                 points.append({"t": t["exit_time"], "equity": round(cum, 2)})
-        strategies[name] = points
+        strategies[name] = _collapse_curve(points)
     sim["live_window"] = {"start": curve[0]["t"], "strategies": strategies}
 
 
@@ -557,6 +589,11 @@ def api_bot_start(body: StartBody) -> dict:
         kwargs["stdout"] = log_f
         proc = subprocess.Popen(args, **kwargs)
     LOCK_FILE.write_text(str(proc.pid))
+    BOT_META.write_text(json.dumps({
+        "pid": proc.pid,
+        "mode": mode,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }))
     return {"started": True, "pid": proc.pid, "mode": mode,
             "log": log_path.name, "preflight": preflight}
 
@@ -565,18 +602,21 @@ def api_bot_start(body: StartBody) -> dict:
 def api_bot_stop() -> dict:
     running, pid = bot_running()
     if not running:
-        if LOCK_FILE.exists():
-            try:
-                LOCK_FILE.unlink()
-            except OSError:
-                pass
+        for p in (LOCK_FILE, BOT_META):
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
         return {"stopped": False, "pid": pid, "message": "Bot is not running"}
     ok = terminate_pid(pid)
-    if LOCK_FILE.exists():
-        try:
-            LOCK_FILE.unlink()
-        except OSError:
-            pass
+    if ok:
+        for p in (LOCK_FILE, BOT_META):
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
     return {"stopped": ok, "pid": pid,
             "message": "Bot stopped" if ok else "Stop signal sent; process still alive"}
 
@@ -610,6 +650,8 @@ def api_flatten_preview() -> dict:
 def api_bot_flatten(body: FlattenBody) -> dict:
     if body.confirm != "FLATTEN_GLD":
         raise HTTPException(status_code=400, detail="confirm must be exactly FLATTEN_GLD")
+    if not KILL_SWITCH.exists():
+        KILL_SWITCH.write_text(f"enabled by flatten {datetime.now(timezone.utc).isoformat()}\n")
     try:
         proc = _run_script("flatten_gld.py", ["--confirm-live", "--client-id", DASH_CLIENT_ID],
                            timeout=120)
@@ -623,10 +665,12 @@ def api_bot_flatten(body: FlattenBody) -> dict:
             except (ValueError, SyntaxError):
                 telemetry = None
         return {"ok": proc.returncode == 0,
+                "kill_switch": KILL_SWITCH.exists(),
                 "status": telemetry.get("status") if isinstance(telemetry, dict) else None,
                 "telemetry": telemetry, "output": tail}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "flatten timed out", "output": ""}
+        return {"ok": False, "kill_switch": KILL_SWITCH.exists(),
+                "error": "flatten timed out", "output": ""}
 
 
 @app.get("/api/analytics")
