@@ -65,6 +65,13 @@ def test_guard_blocks_wide_spread_on_entry():
     assert guards(spread=0.45).ok is True  # at cap is allowed
 
 
+def test_guard_blocks_tier3_bid_ask_bar_on_entry_only():
+    r = guards(source_tier="tier3_bid_ask")
+    assert r.ok is False and any("BID_ASK" in x for x in r.reasons)
+    r = guards(is_entry=False, source_tier="tier3_bid_ask", is_delayed=True, bid=None, ask=None, spread=None)
+    assert r.ok is True
+
+
 def test_guard_exits_permitted_with_wide_spread_and_delayed_quote():
     # Exits / Friday flatten: quote-quality checks skipped entirely.
     r = guards(is_entry=False, is_delayed=True, bid=None, ask=None, spread=9.99)

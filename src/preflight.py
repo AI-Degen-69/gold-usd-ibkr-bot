@@ -16,6 +16,7 @@ def make_checks(*, cash_usd, had_error_321: bool, quote: dict,
         quote is not None
         and quote.get("bid") is not None and quote.get("ask") is not None
         and not quote.get("is_delayed")
+        and quote.get("source_tier") != "tier3_bid_ask"
         and spread is not None and spread <= config.MAX_SPREAD_USD
     )
     recon = reconcile_positions(ibkr_qty, target_net)
@@ -26,7 +27,8 @@ def make_checks(*, cash_usd, had_error_321: bool, quote: dict,
          "detail": "Error 321 present (TWS Read-Only API?)" if had_error_321 else "whatIfOrder preview accepted, no Error 321"},
         {"name": "3_realtime_quote", "ok": realtime_ok,
          "detail": (f"bid={quote.get('bid')} ask={quote.get('ask')} spread={spread} "
-                    f"is_delayed={quote.get('is_delayed')}" if quote else "no quote")},
+                    f"is_delayed={quote.get('is_delayed')} "
+                    f"source_tier={quote.get('source_tier')}" if quote else "no quote")},
         {"name": "4_historical_no_error_2188", "ok": not had_error_2188,
          "detail": "Error 2188 present (historical data delayed 900s)" if had_error_2188 else "no Error 2188"},
         {"name": "5_position_reconciliation", "ok": recon["ok"],

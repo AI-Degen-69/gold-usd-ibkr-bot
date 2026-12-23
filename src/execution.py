@@ -55,6 +55,7 @@ def build_marketable_limit_order(action: str, qty: int, bid, ask,
 def check_pretrade_guards(*, symbol: str, account: str, target_net: float,
                           is_entry: bool, action: str | None = None,
                           bid=None, ask=None, spread=None, is_delayed: bool = False,
+                          source_tier: str | None = None,
                           cash_total_usd=None, estimated_cost: float = 0.0,
                           max_total_net_shares: int = config.MAX_TOTAL_NET_SHARES,
                           max_spread: float = config.MAX_SPREAD_USD,
@@ -73,6 +74,8 @@ def check_pretrade_guards(*, symbol: str, account: str, target_net: float,
             reasons.append("entry blocked: missing bid/ask")
         if is_delayed:
             reasons.append("entry blocked: delayed quote (real-time required)")
+        if source_tier == "tier3_bid_ask":
+            reasons.append("entry blocked: historical BID_ASK bar (real-time required)")
         eff_spread = spread
         if eff_spread is None and not _is_missing(bid) and not _is_missing(ask):
             eff_spread = float(ask) - float(bid)
