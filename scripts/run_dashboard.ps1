@@ -8,26 +8,106 @@
   pwsh -File scripts\run_dashboard.ps1 -Background
 #>
 param(
-    [switch]$Background
+    [switch]$Background,
+    [switch]$Foreground
 )
 
 $ErrorActionPreference = 'Stop'
+$Url = 'http://127.0.0.1:8765'
+$LogDir = Join-Path $PSScriptRoot '..\logs'
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+$OutLog = (Resolve-Path $LogDir).Path + '\dashboard.log'
+$ErrLog = (Resolve-Path $LogDir).Path + '\dashboard.err.log'
 
-if ($Background) {
-    $LogDir = Join-Path $PSScriptRoot '..\logs'
-    New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-    $OutLog = Join-Path $LogDir 'dashboard.log'
-    $ErrLog = Join-Path $LogDir 'dashboard.err.log'
+function Start-DashboardProcess {
     $Pwsh = (Get-Process -Id $PID).Path
-    $Proc = Start-Process -FilePath $Pwsh `
-        -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"" `
+    return Start-Process -FilePath $Pwsh `
+        -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"", '-Foreground' `
         -WorkingDirectory (Split-Path -Parent $PSScriptRoot) `
         -WindowStyle Hidden `
         -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog `
         -PassThru
-    Write-Host "Dashboard started in background (PID $($Proc.Id)) at http://127.0.0.1:8765"
+}
+
+if (-not $Foreground) {
+$ExistingPid = (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -First 1).OwningProcess
+if ($ExistingPid) {
+    Write-Host "Dashboard is already running (PID $ExistingPid) at $Url"
+    Write-Host 'Opening browser...'
+    Start-Process $Url
+    exit 0
+}
+
+if ($Background) {
+    $Proc = Start-DashboardProcess
+    Write-Host "Dashboard started in background (PID $($Proc.Id)) at $Url"
     Write-Host "Logs: $OutLog"
     exit 0
+}
+
+function Get-NewLogLines([string]$Path, [ref]$Offset, [ref]$Partial) {
+    $Lines = @()
+    if (-not (Test-Path $Path)) { return $Lines }
+    $Fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try {
+        if ($Fs.Length -gt $Offset.Value) {
+            [void]$Fs.Seek($Offset.Value, 'Begin')
+            $Buf = New-Object byte[] ($Fs.Length - $Offset.Value)
+            $N = $Fs.Read($Buf, 0, $Buf.Length)
+            $Offset.Value += $N
+            $Chunk = $Partial.Value + [System.Text.Encoding]::UTF8.GetString($Buf, 0, $N)
+            $Parts = $Chunk -split "`r?`n"
+            $Partial.Value = $Parts[-1]
+            if ($Parts.Length -gt 1) { $Lines = $Parts[0..($Parts.Length - 2)] }
+        }
+    }
+    finally {
+        $Fs.Dispose()
+    }
+    return $Lines
+}
+
+Remove-Item $OutLog, $ErrLog -ErrorAction SilentlyContinue
+$Proc = Start-DashboardProcess
+
+$OutOffset = 0; $OutPartial = ''
+$ErrOffset = 0; $ErrPartial = ''
+$BrowserOpened = $false
+$Done = $false
+while (-not $Done) {
+    $NewLines = @(Get-NewLogLines $OutLog ([ref]$OutOffset) ([ref]$OutPartial)) +
+                @(Get-NewLogLines $ErrLog ([ref]$ErrOffset) ([ref]$ErrPartial))
+    foreach ($Line in $NewLines) {
+        if (-not $Line) { continue }
+        Write-Host $Line
+        if (-not $BrowserOpened -and $Line -match 'Uvicorn running on') {
+            $BrowserOpened = $true
+            Start-Process $Url
+        }
+        if ($Line -match '"GET / HTTP/1\.1" 200') {
+            $Done = $true
+            break
+        }
+    }
+    if (-not $Done) {
+        if ($Proc.HasExited) {
+            Write-Host "Dashboard exited before becoming ready (code $($Proc.ExitCode)). See $OutLog and $ErrLog" -ForegroundColor Red
+            exit 1
+        }
+        Start-Sleep -Milliseconds 150
+    }
+}
+
+$ListenerPid = (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -First 1).OwningProcess
+Write-Host ''
+Write-Host 'Dashboard is running in background.'
+Write-Host "  URL:  $Url"
+if ($ListenerPid) { Write-Host "  PID:  $ListenerPid" }
+Write-Host "  Logs: $OutLog"
+Write-Host "  Stop: Stop-Process -Id $ListenerPid -Force"
+exit 0
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
