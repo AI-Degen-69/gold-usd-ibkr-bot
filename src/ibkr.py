@@ -137,12 +137,17 @@ def get_quote(ib: IB, contract, wait_sec: float = 3.0) -> dict:
         quote, tier = t1, "tier1_smart"
     else:
         arca = Stock(config.SYMBOL, "ARCA", config.CURRENCY)
+        can_stream = True
         if callable(getattr(ib, "qualifyContracts", None)):
             try:
-                ib.qualifyContracts(arca)
+                qualified = ib.qualifyContracts(arca)
+                can_stream = (bool(qualified) and all(q is not None for q in qualified)
+                              and bool(getattr(arca, "conId", None)))
             except Exception:
-                pass
-        t2 = _stream_quote(ib, arca, timeout)
+                can_stream = False
+        t2 = _stream_quote(ib, arca, timeout) if can_stream else {
+            "bid": None, "ask": None, "last": None,
+            "is_delayed": False, "market_data_type": None}
         if _valid_pair(t2["bid"], t2["ask"]):
             quote, tier = t2, "tier2_arca"
         else:
