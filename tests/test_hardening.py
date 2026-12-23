@@ -261,11 +261,23 @@ def test_liveness_checkpoint_never_trades_and_reconnects(monkeypatch):
     # Disconnected: one clean reconnect, reported connected=False on failure-free path.
     dead = SimpleNamespace(isConnected=lambda: False, disconnect=lambda: None)
     fresh = SimpleNamespace(isConnected=lambda: True)
+    seen_timeouts = []
     monkeypatch.setattr(bot, "connect_ib", lambda readonly=True: fresh)
-    monkeypatch.setattr(bot, "gld_contract", lambda ib_: "GLD")
+    monkeypatch.setattr(bot, "gld_contract",
+                        lambda ib_: seen_timeouts.append(ib_.RequestTimeout) or "GLD")
     ib, contract = bot.liveness_checkpoint(dead, "dry-run", wake, readonly=True)
     assert ib is fresh and contract == "GLD"
     assert "connected=True" in logged[-1]
+    assert seen_timeouts and 0 < seen_timeouts[0] <= 30  # qualification is bounded
+    # Qualification failure: replacement connection is closed, not leaked.
+    closed = []
+    orphan = SimpleNamespace(isConnected=lambda: True, disconnect=lambda: closed.append(True))
+    monkeypatch.setattr(bot, "connect_ib", lambda readonly=True: orphan)
+    monkeypatch.setattr(bot, "gld_contract",
+                        lambda ib_: (_ for _ in ()).throw(TimeoutError("qualify hung")))
+    ib, contract = bot.liveness_checkpoint(dead, "dry-run", wake, readonly=True)
+    assert ib is dead and contract is None and closed == [True]
+    assert "connected=False" in logged[-1]
 
 
 def test_duplicate_bar_noop_same_bar(tmp_path, monkeypatch):

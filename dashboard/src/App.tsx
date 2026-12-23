@@ -438,17 +438,17 @@ function Dashboard() {
           <span
             title={
               status?.liveness
-                ? `Last check ${clock(status.liveness.timestamp)} (${status.liveness.kind}) · Last H1 bar ${clock(status?.heartbeat)}`
-                : `Last H1 bar ${clock(status?.heartbeat)}`
+                ? `Last check ${clock(status.liveness.timestamp)} (${status.liveness.kind}) · Last H1 bar ${clock(status?.last_processed_bar_time)} · Cycle heartbeat ${clock(status?.heartbeat)}`
+                : `Last H1 bar ${clock(status?.last_processed_bar_time)}`
             }
           >
             Alive check <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
             <span aria-hidden="true" className="text-faint">
               ·
             </span>{' '}
-            {status?.liveness?.connected === false ? (
+            {status?.running && status?.liveness?.connected === false ? (
               <span className="text-risk">TWS reconnecting</span>
-            ) : status?.liveness ? (
+            ) : status?.running && status?.liveness ? (
               <>
                 <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-emerald-400 align-middle" />
                 TWS OK
