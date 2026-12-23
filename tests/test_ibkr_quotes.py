@@ -31,7 +31,8 @@ class FakeTicker:
 
 
 class FakeIB:
-    def __init__(self, smart_ticker=None, arca_ticker=None, bars=None):
+    def __init__(self, smart_ticker=None, arca_ticker=None, bars=None, qualify_ok=True):
+        self.qualify_ok = qualify_ok
         self.tickers = {
             "SMART": smart_ticker or FakeTicker(),
             "ARCA": arca_ticker or FakeTicker(),
@@ -43,6 +44,8 @@ class FakeIB:
         self.hist_requests = []
 
     def qualifyContracts(self, *contracts):
+        if not self.qualify_ok:
+            return [None for _ in contracts]
         for c in contracts:
             if not getattr(c, "conId", 0):
                 c.conId = 51529211
@@ -153,6 +156,17 @@ def test_cancel_mktdata_called_on_exception():
     ib = BoomIB()
     with pytest.raises(RuntimeError):
         ibkr.get_quote(ib, _contract(), wait_sec=3)
+    assert ib.cancels == ["SMART"]
+
+
+def test_tier2_skipped_when_arca_qualification_fails():
+    ts = datetime.now(timezone.utc) - timedelta(seconds=5)
+    bar = SimpleNamespace(date=ts, open=330.90, high=331.20, low=330.80, close=331.10)
+    ib = FakeIB(bars=[bar], qualify_ok=False)
+    q = ibkr.get_quote(ib, _contract(), wait_sec=1)
+    assert q["source_tier"] == "tier3_bid_ask"
+    assert q["bid"] == 330.80 and q["ask"] == 331.20
+    assert ib.requests == ["SMART"]
     assert ib.cancels == ["SMART"]
 
 
