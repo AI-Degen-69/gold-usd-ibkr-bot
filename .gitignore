@@ -8,6 +8,7 @@ state_dry.json
 .pytest_cache/
 data/
 logs/
+logs/bot.meta.json
 KILL_SWITCH
 dashboard/node_modules/
 dashboard/dist/

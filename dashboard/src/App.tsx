@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { Activity, OctagonAlert, Play, Square, TrendingUp } from 'lucide-react'
+import { Activity, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
 
 import { DataTable, type Column } from './components/DataTable'
 import { Kpi } from './components/Kpi'
@@ -32,28 +32,64 @@ const px = (v: number | string | null | undefined, digits = 2) => {
   const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
   return Number.isFinite(n) ? n.toFixed(digits) : '—'
 }
+const tickUsd = (n: number) => {
+  if (Math.abs(n) < 1e-9) return '$0'
+  const abs = Math.abs(n)
+  const str = Number.isInteger(abs) ? abs.toFixed(0) : abs.toFixed(2).replace(/\.?0+$/, '')
+  return `${n < 0 ? '−' : ''}$${str}`
+}
+const tickPct = (n: number) => {
+  if (Math.abs(n) < 1e-9) return '0%'
+  const str = Number.isInteger(n) ? n.toFixed(0) : n.toFixed(1)
+  return `${n > 0 ? '+' : ''}${str}%`
+}
 const pctStr = (v: number | null | undefined) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
 const pfStr = (pack: { profit_factor: number | null; profit_factor_inf: boolean }) =>
   pack.profit_factor_inf ? '∞' : pack.profit_factor === null ? '—' : pack.profit_factor.toFixed(2)
 
-type ChartView = 'Simulation' | 'Benchmarks' | 'Live'
+const RETURN_BASE_USD = 10_000
+const SERIES_COLORS = {
+  combined: '#f59e0b',
+  s0: '#38bdf8',
+  s1: '#34d399',
+  live: '#fb7185',
+  gld: '#eab308',
+  spy: '#a78bfa',
+} as const
+
+type ChartView = 'Simulation' | '% Return' | 'Benchmarks' | 'Live'
 type LogTab = 'Fills' | 'Audit' | 'Daemon log'
 
-function StatusPill({ mode }: { mode: Status['mode'] }) {
+function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }) {
   const label = mode === 'live' ? 'LIVE' : mode === 'dry-run' ? 'DRY-RUN' : 'STOPPED'
   const tone =
     mode === 'live'
-      ? 'border-risk/80 bg-risk/10 text-risk'
+      ? 'border-risk/80 bg-risk/15 text-risk font-semibold'
       : mode === 'dry-run'
-        ? 'border-fg/40 bg-fg/[0.04] text-fg'
-        : 'border-line text-muted'
-  const dot = mode === 'live' ? 'animate-pulse-line bg-risk' : mode === 'dry-run' ? 'bg-fg' : 'bg-faint'
+        ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300 font-medium'
+        : 'border-line bg-panel text-muted'
+  const dot = mode === 'live' ? 'animate-pulse-line bg-risk' : mode === 'dry-run' ? 'bg-emerald-400' : 'bg-faint'
   return (
-    <span className={cx('caps inline-flex h-7 items-center gap-2 rounded-full border px-3 text-[10.5px]', tone)}>
-      <span aria-hidden="true" className={cx('size-1.5 rounded-full', dot)} />
+    <span className={cx('caps tnum inline-flex h-8 items-center gap-2 rounded-full border px-3.5 text-[11px] tracking-[0.18em]', tone)}>
+      <span aria-hidden="true" className={cx('size-2 rounded-full', dot)} />
       {label}
+      {mode !== 'stopped' && pid ? <span className="opacity-75">· PID {pid}</span> : null}
+    </span>
+  )
+}
+
+function KillSwitchBadge({ active }: { active: boolean }) {
+  return (
+    <span
+      className={cx(
+        'caps inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[10.5px] tracking-[0.16em]',
+        active ? 'border-risk/80 bg-risk/15 text-risk font-semibold' : 'border-line bg-panel/60 text-muted',
+      )}
+    >
+      <OctagonAlert className="size-3.5" strokeWidth={2} aria-hidden="true" />
+      KILL_SWITCH · {active ? 'PAUSED' : 'OFF'}
     </span>
   )
 }
@@ -228,37 +264,107 @@ function Dashboard() {
   const kpiTarget = status?.target_net ?? 0
   const ibkrNow = status?.latest_audit?.current_ibkr_qty ?? null
 
+  const markPrice = useMemo(() => {
+    const auditClose = Number(status?.latest_audit?.close)
+    if (Number.isFinite(auditClose) && auditClose > 0) return auditClose
+    if (live?.last_price !== null && live?.last_price !== undefined && Number.isFinite(live.last_price)) {
+      return live.last_price
+    }
+    return null
+  }, [status?.latest_audit?.close, live?.last_price])
+
   const chartSeries = useMemo<ChartSeries[]>(() => {
     if (chartView === 'Simulation' && sim && sim.available) {
-      const colors = { S0: 'var(--fg)', S1: 'var(--high)', Combined: 'var(--risk)' } as const
+      const colors = {
+        Combined: SERIES_COLORS.combined,
+        S0: SERIES_COLORS.s0,
+        S1: SERIES_COLORS.s1,
+      } as const
       return (['Combined', 'S0', 'S1'] as const).map((name) => ({
         name,
         color: colors[name],
         points: sim.strategies[name].equity_curve.map((p) => ({ t: p.t, v: p.equity })),
       }))
     }
+    if (chartView === '% Return') {
+      const out: ChartSeries[] = []
+      if (live && live.equity_curve.length > 0) {
+        out.push({
+          name: 'Live',
+          color: SERIES_COLORS.live,
+          points: live.equity_curve.map((p) => ({ t: p.t, v: (p.equity / RETURN_BASE_USD) * 100 })),
+        })
+      }
+      if (sim && sim.available) {
+        out.push({
+          name: 'Sim · Combined',
+          color: SERIES_COLORS.combined,
+          points: sim.strategies.Combined.equity_curve.map((p) => ({ t: p.t, v: (p.equity / RETURN_BASE_USD) * 100 })),
+        })
+      }
+      if (bench?.gld.available) {
+        out.push({
+          name: 'GLD',
+          color: SERIES_COLORS.gld,
+          dashed: true,
+          points: (bench.gld.series ?? []).map(([t, v]) => ({ t, v })),
+        })
+      }
+      if (bench?.spy.available) {
+        out.push({
+          name: 'SPY',
+          color: SERIES_COLORS.spy,
+          dashed: true,
+          points: (bench.spy.series ?? []).map(([t, v]) => ({ t, v })),
+        })
+      }
+      return out
+    }
     if (chartView === 'Benchmarks' && bench) {
       return [
-        { name: 'GLD buy & hold', color: 'var(--fg)', points: (bench.gld.series ?? []).map(([t, v]) => ({ t, v })) },
-        { name: 'SPY buy & hold', color: 'var(--risk)', points: (bench.spy.series ?? []).map(([t, v]) => ({ t, v })) },
+        { name: 'GLD buy & hold', color: SERIES_COLORS.gld, points: (bench.gld.series ?? []).map(([t, v]) => ({ t, v })) },
+        { name: 'SPY buy & hold', color: SERIES_COLORS.spy, points: (bench.spy.series ?? []).map(([t, v]) => ({ t, v })) },
       ]
     }
     if (chartView === 'Live' && live) {
-      return [{ name: 'Live equity', color: 'var(--risk)', points: live.equity_curve.map((p) => ({ t: p.t, v: p.equity })) }]
+      const out: ChartSeries[] = [
+        { name: 'Live equity', color: SERIES_COLORS.live, points: live.equity_curve.map((p) => ({ t: p.t, v: p.equity })) },
+      ]
+      if (sim && sim.available && sim.live_window?.strategies.Combined?.length) {
+        out.push({
+          name: 'Sim (live window)',
+          color: SERIES_COLORS.combined,
+          dashed: true,
+          points: sim.live_window.strategies.Combined.map((p) => ({ t: p.t, v: p.equity })),
+        })
+      }
+      return out
     }
     return []
   }, [chartView, sim, bench, live])
 
-  const chartFormat = chartView === 'Benchmarks' ? (v: number) => `${v.toFixed(2)}%` : usd
+  const isPctChart = chartView === 'Benchmarks' || chartView === '% Return'
+  const chartFormat = isPctChart ? (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}%` : usd
+  const chartTickFormat = isPctChart ? tickPct : tickUsd
 
   const positionColumns: Column<{ name: string } & Position>[] = [
-    { key: 'name', label: 'Strategy', width: '90px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
-    { key: 'side', label: 'Side', width: '110px', cell: (r) => <PositionCell p={r} /> },
-    { key: 'qty', label: 'Qty', align: 'right', width: '70px', cell: (r) => r.qty || '—' },
+    { key: 'name', label: 'Strategy', width: '80px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
+    { key: 'side', label: 'Side', width: '100px', cell: (r) => <PositionCell p={r} /> },
+    { key: 'qty', label: 'Qty', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
     { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => px(r.entry_price) },
     { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => px(r.sl_price) },
     { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => px(r.tp_price) },
-    { key: 'target', label: 'Target net', align: 'right', width: '1fr', cell: (r) => signedUsd(0).length ? `${r.target_net > 0 ? '+' : ''}${r.target_net}` : '0' },
+    {
+      key: 'unrealized',
+      label: 'Unrealized P&L',
+      align: 'right',
+      width: 'minmax(128px,1fr)',
+      cell: (r) => {
+        if (!r.qty || !r.side_int || r.entry_price === null || markPrice === null) return '—'
+        const pnl = (markPrice - r.entry_price) * r.qty * r.side_int
+        return <span className={cx(pnl < 0 && 'text-risk')}>{signedUsd(pnl)}</span>
+      },
+    },
   ]
 
   const fillColumns: Column<Record<string, string>>[] = [
@@ -285,7 +391,10 @@ function Dashboard() {
     { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{r.hypothetical_order || '—'}</span> },
   ]
 
-  const flattenedAction = status?.running ? (status.mode === 'live' ? 'LIVE' : 'DRY-RUN') : 'STOPPED'
+  const latestAudit = status?.latest_audit
+  const gldBid = px(latestAudit?.bid)
+  const gldAsk = px(latestAudit?.ask)
+  const gldSpread = px(latestAudit?.spread, 3)
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg text-fg">
@@ -308,24 +417,36 @@ function Dashboard() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <StatusPill mode={status?.mode ?? 'stopped'} />
-            {status?.kill_switch && (
-              <span className="caps inline-flex h-7 items-center gap-1.5 rounded-full border border-risk/80 bg-risk/10 px-3 text-[10.5px] text-risk">
-                <OctagonAlert className="size-3" strokeWidth={2} aria-hidden="true" />
-                KILL_SWITCH
-              </span>
-            )}
-            <span className="caps tnum text-[10.5px] text-muted">
-              Heartbeat {clock(status?.heartbeat)}
-            </span>
+            <StatusPill mode={status?.mode ?? 'stopped'} pid={status?.pid} />
+            <KillSwitchBadge active={status?.kill_switch ?? false} />
           </div>
         </header>
+
+        {/* Live telemetry bar */}
+        <section
+          aria-label="Bot telemetry"
+          className="caps tnum mt-4 flex animate-rise flex-wrap items-center gap-x-6 gap-y-2 border-t border-line pt-3 text-[11px] text-muted [animation-delay:40ms]"
+        >
+          <span>
+            Last heartbeat <span className="text-fg">{clock(status?.heartbeat)}</span>
+          </span>
+          <span>
+            GLD quote{' '}
+            <span className="text-fg">
+              bid {gldBid} / ask {gldAsk}
+            </span>{' '}
+            <span className="text-faint">·</span> spread <span className="text-fg">{gldSpread}</span>
+          </span>
+          <span className="ml-auto hidden sm:inline">
+            State <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
+          </span>
+        </section>
 
         <main id="main" className="pb-16">
           {/* Control bar */}
           <section
             aria-label="Bot controls"
-            className="mt-5 flex animate-rise flex-wrap items-center gap-2.5 border-y border-line py-4 [animation-delay:60ms]"
+            className="mt-3 flex animate-rise flex-wrap items-center gap-2.5 border-y border-line py-4 [animation-delay:60ms]"
           >
             <Pill
               variant="solid"
@@ -365,16 +486,12 @@ function Dashboard() {
             </Pill>
             <Pill
               variant="danger"
-              icon={<TrendingUp strokeWidth={1.75} />}
+              icon={<TriangleAlert strokeWidth={1.75} />}
               disabled={busy !== null}
               onClick={() => void openFlatten()}
             >
               Flatten GLD Only
             </Pill>
-            <span className="caps tnum ml-auto text-[10.5px] text-muted">
-              {status?.running ? `PID ${status.pid ?? '—'} · ` : ''}
-              {flattenedAction}
-            </span>
           </section>
 
           {/* KPI strip */}
@@ -435,25 +552,43 @@ function Dashboard() {
               meta={
                 chartView === 'Benchmarks' && bench?.gld.available
                   ? `${bench.gld.start ? fmtStamp(bench.gld.start) : ''} → ${bench.gld.end ? fmtStamp(bench.gld.end) : ''}`
-                  : chartView === 'Live'
-                    ? 'live fills only'
-                    : sim && sim.available
-                      ? `${sim.bars} H1 bars`
-                      : ''
+                  : chartView === '% Return'
+                    ? `normalized % return ($${(RETURN_BASE_USD / 1000).toFixed(0)}k base)`
+                    : chartView === 'Live'
+                      ? 'live fills only'
+                      : sim && sim.available
+                        ? `${sim.bars} H1 bars`
+                        : ''
               }
-              actions={<TextTabs label="Chart view" options={['Simulation', 'Benchmarks', 'Live'] as const} value={chartView} onChange={setChartView} />}
+              actions={
+                <TextTabs
+                  label="Chart view"
+                  options={['Simulation', '% Return', 'Benchmarks', 'Live'] as const}
+                  value={chartView}
+                  onChange={setChartView}
+                />
+              }
             >
               <div className="mt-6">
-                <LineChart series={chartSeries} format={chartFormat} label={`${chartView} chart`} />
+                <LineChart
+                  series={chartSeries}
+                  format={chartFormat}
+                  tickFormat={chartTickFormat}
+                  label={`${chartView} chart`}
+                />
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5">
                 {chartSeries.map((s) => (
                   <span key={s.name} className="caps inline-flex items-center gap-2 text-[10.5px] text-muted">
-                    <span aria-hidden="true" className="size-1.5 rounded-full" style={{ background: s.color }} />
+                    <span
+                      aria-hidden="true"
+                      className={cx('h-[2px] w-3.5 rounded-full', s.dashed && 'border-b border-dashed bg-transparent')}
+                      style={s.dashed ? { borderColor: s.color } : { background: s.color }}
+                    />
                     {s.name}
                   </span>
                 ))}
-                {chartView === 'Benchmarks' && (
+                {(chartView === 'Benchmarks' || chartView === '% Return') && (
                   <span className="caps tnum ml-auto text-[10.5px] text-muted">
                     GLD {pctStr(bench?.gld.pct_return)} · SPY {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
                   </span>
@@ -490,7 +625,14 @@ function Dashboard() {
                   )}
                 </div>
                 <div>
-                  <h3 className="caps text-[10.5px] text-muted">Market benchmarks · buy &amp; hold</h3>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="caps text-[10.5px] text-muted">Market benchmarks · buy &amp; hold</h3>
+                    {bench?.gld.available && bench.gld.start && bench.gld.end && (
+                      <span className="caps tnum text-[10px] text-muted">
+                        {bench.gld.start.slice(0, 10)} → {bench.gld.end.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
                   <div className="mt-3 grid grid-cols-[120px_1fr_1fr] gap-x-3 gap-y-2 font-mono text-[13px]">
                     <span className="caps text-[10px] text-muted">Symbol</span>
                     <span className="caps text-right text-[10px] text-muted">Return</span>
@@ -537,7 +679,7 @@ function Dashboard() {
                       : []
                   }
                   rowKey={(r) => r.name}
-                  minWidth={620}
+                  minWidth={580}
                   enterDelay={0}
                 />
               </div>
