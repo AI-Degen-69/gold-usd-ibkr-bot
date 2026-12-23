@@ -13,10 +13,13 @@ from ib_async import IB, Stock, util
 from src import config
 
 
-def connect_ib(readonly: bool = True) -> IB:
+def connect_ib(readonly: bool = True, client_id: int | None = None) -> IB:
+    """Connect to TWS. Default clientId is config.CLIENT_ID (50, the live bot).
+    On-demand tools (dashboard preflight/flatten) pass client_id=51."""
     ib = IB()
     ib.connect(config.TWS_HOST, config.TWS_PORT,
-               clientId=config.CLIENT_ID, readonly=readonly, timeout=10)
+               clientId=config.CLIENT_ID if client_id is None else client_id,
+               readonly=readonly, timeout=10)
     return ib
 
 

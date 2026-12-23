@@ -1,0 +1,465 @@
+import json
+import os
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from src import benchmarks, dashboard_api as api
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    data = tmp_path / "data"
+    data.mkdir()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    paths = SimpleNamespace(
+        tmp=tmp_path, logs=logs, data=data, dist=dist,
+        lock=logs / "bot.lock", audit=logs / "audit.csv", fills=logs / "fills.csv",
+        events=logs / "events.log", daemon_dry=logs / "daemon.log",
+        daemon_live=logs / "daemon_live.log", kill=tmp_path / "KILL_SWITCH",
+        state_live=tmp_path / "state.json", state_dry=tmp_path / "state_dry.json",
+        scripts=tmp_path / "scripts", gld=data / "gld_h1_cache.csv",
+        spy=data / "spy_cache.json",
+    )
+    monkeypatch.setattr(api, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(api, "LOGS_DIR", logs)
+    monkeypatch.setattr(api, "DATA_DIR", data)
+    monkeypatch.setattr(api, "DIST_DIR", dist)
+    monkeypatch.setattr(api, "STATE_LIVE", paths.state_live)
+    monkeypatch.setattr(api, "STATE_DRY", paths.state_dry)
+    monkeypatch.setattr(api, "KILL_SWITCH", paths.kill)
+    monkeypatch.setattr(api, "LOCK_FILE", paths.lock)
+    monkeypatch.setattr(api, "AUDIT_CSV", paths.audit)
+    monkeypatch.setattr(api, "FILLS_CSV", paths.fills)
+    monkeypatch.setattr(api, "EVENTS_LOG", paths.events)
+    monkeypatch.setattr(api, "DAEMON_DRY", paths.daemon_dry)
+    monkeypatch.setattr(api, "DAEMON_LIVE", paths.daemon_live)
+    monkeypatch.setattr(api, "SCRIPTS_DIR", paths.scripts)
+    monkeypatch.setattr(api, "GLD_CACHE", paths.gld)
+    monkeypatch.setattr(benchmarks, "GLD_CACHE", paths.gld)
+    monkeypatch.setattr(benchmarks, "SPY_CACHE", paths.spy)
+    monkeypatch.setattr(api, "_REPLAY_CACHE", {})
+    paths.client = TestClient(api.app)
+    return paths
+
+
+def _state(s0_side=0, s0_qty=0, s1_side=0, s1_qty=0):
+    def pos(side, qty):
+        return {"side": side, "qty": qty, "entry_price": 100.0 if side else None,
+                "sl_price": 95.0 if side else None, "tp_price": 110.0 if side else None,
+                "opened_at": None}
+    return {"s0": pos(s0_side, s0_qty), "s1": pos(s1_side, s1_qty),
+            "last_processed_bar_time": "2026-12-22T16:00:00-05:00"}
+
+
+AUDIT_HEADER = ("timestamp_et,mode,bar_time_et,close,bid,ask,spread,is_delayed,"
+                "s0_signal,s1_signal,s0_side,s0_qty,s1_side,s1_qty,target_net,"
+                "current_ibkr_qty,delta,hypothetical_order,strategy_events,notes\n")
+FILLS_HEADER = ("timestamp_et,mode,strategy_events,signal_bar_close,bid,ask,spread,"
+                "is_delayed,delta,limit_price,fill_price,slippage_vs_close,commission,"
+                "status,ibkr_net_after,detail\n")
+
+
+def test_status_stopped_positions_kill_switch_heartbeat(env):
+    env.state_live.write_text(json.dumps(_state(s0_side=1, s0_qty=5, s1_side=-1, s1_qty=2)))
+    env.audit.write_text(AUDIT_HEADER + "2026-12-22T17:15:16-05:00,dry-run,"
+                         "2026-12-22T16:00:00-05:00,329.6,,,0.25,True,0,1,1,5,0,0,5,0,5,"
+                         "NOOP,event,note\n")
+    env.events.write_text("2026-12-22T16:19:50-05:00 RECONNECT pending\n"
+                          "2026-12-22T17:15:26-05:00 HEARTBEAT cycle ok mode=live target_net=3 ibkr=0\n")
+    env.kill.write_text("stop\n")
+    env.lock.write_text("999999999")  # stale PID
+    r = env.client.get("/api/status")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["running"] is False and d["mode"] == "stopped"
+    assert d["kill_switch"] is True
+    assert d["heartbeat"] == "2026-12-22T17:15:26-05:00"
+    assert d["positions"]["S0"]["side"] == "LONG" and d["positions"]["S0"]["target_net"] == 5
+    assert d["positions"]["S0"]["sl_price"] == 95.0
+    assert d["positions"]["S1"]["side"] == "SHORT" and d["positions"]["S1"]["target_net"] == -2
+    assert d["target_net"] == 3
+    assert d["state_source"] == "state.json"
+    assert d["latest_audit"]["bar_time_et"] == "2026-12-22T16:00:00-05:00"
+    assert d["latest_audit"]["close"] == "329.6"
+
+
+def test_status_uses_dry_state_when_running_dry(env):
+    env.state_live.write_text(json.dumps(_state(s0_side=1, s0_qty=5)))
+    env.state_dry.write_text(json.dumps(_state(s1_side=1, s1_qty=3)))
+    env.lock.write_text(str(os.getpid()))
+    env.events.write_text("2026-12-22T17:15:26-05:00 HEARTBEAT cycle ok mode=dry-run target_net=3 ibkr=0\n")
+    d = env.client.get("/api/status").json()
+    assert d["running"] is True and d["pid"] == os.getpid() and d["mode"] == "dry-run"
+    assert d["state_source"] == "state_dry.json"
+    assert d["positions"]["S0"]["side"] == "FLAT"
+    assert d["positions"]["S1"]["target_net"] == 3
+
+
+def test_start_refuses_when_running(env):
+    env.lock.write_text(str(os.getpid()))
+    r = env.client.post("/api/bot/start", json={"mode": "dry-run"})
+    assert r.status_code == 409
+    assert "already running" in r.json()["detail"]["message"]
+
+
+def test_start_validates_mode(env):
+    r = env.client.post("/api/bot/start", json={"mode": "what-if"})
+    assert r.status_code == 400
+
+
+def test_start_live_refused_when_preflight_fails(env, monkeypatch):
+    monkeypatch.setattr(api, "run_preflight", lambda: {
+        "ready": False, "failing": ["3_realtime_quote"],
+        "checks": [{"name": "3_realtime_quote", "ok": False, "detail": "delayed"}],
+        "output": ""})
+    r = env.client.post("/api/bot/start", json={"mode": "live"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["ready"] is False
+    assert detail["failing"] == ["3_realtime_quote"]
+    assert not env.lock.exists()
+
+
+def _fake_popen(monkeypatch, calls):
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            calls.append((args, kwargs))
+            self.pid = 4321
+    monkeypatch.setattr(api.subprocess, "Popen", FakePopen)
+
+
+def test_start_dry_run_spawns_detached_and_writes_lock(env, monkeypatch):
+    calls = []
+    _fake_popen(monkeypatch, calls)
+    r = env.client.post("/api/bot/start", json={"mode": "dry-run"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["started"] is True and d["pid"] == 4321 and d["mode"] == "dry-run"
+    args, kwargs = calls[0]
+    assert args[1:] == ["-m", "src.bot", "--dry-run", "--delay-offset-sec", "10",
+                        "--risk-usd", "50", "--max-shares-per-strat", "5"]
+    assert kwargs["cwd"] == str(env.tmp)
+    assert env.lock.read_text() == "4321"
+    assert d["log"] == "daemon.log"
+
+
+def test_start_live_runs_preflight_then_logs_to_daemon_live(env, monkeypatch):
+    calls = []
+    _fake_popen(monkeypatch, calls)
+    seen = {}
+
+    def fake_pre():
+        seen["called"] = True
+        return {"ready": True, "failing": [], "checks": [], "output": ""}
+    monkeypatch.setattr(api, "run_preflight", fake_pre)
+    r = env.client.post("/api/bot/start", json={"mode": "live"})
+    assert r.status_code == 200
+    assert seen.get("called") is True
+    args = calls[0][0]
+    assert "--live" in args and "--dry-run" not in args
+    assert r.json()["log"] == "daemon_live.log"
+    assert env.lock.read_text() == "4321"
+
+
+def test_stop_removes_lock_and_handles_not_running(env, monkeypatch):
+    r = env.client.post("/api/bot/stop")
+    assert r.status_code == 200 and r.json()["stopped"] is False
+    env.lock.write_text(str(os.getpid()))
+    monkeypatch.setattr(api, "terminate_pid", lambda pid: True)
+    r = env.client.post("/api/bot/stop")
+    assert r.status_code == 200 and r.json()["stopped"] is True
+    assert not env.lock.exists()
+    # Stale lock with dead PID is cleaned and reports not running.
+    env.lock.write_text("999999999")
+    r = env.client.post("/api/bot/stop")
+    assert r.json()["stopped"] is False and not env.lock.exists()
+
+
+def test_kill_switch_toggle(env):
+    assert env.client.get("/api/status").json()["kill_switch"] is False
+    r = env.client.post("/api/bot/kill-switch", json={"enabled": True})
+    assert r.json() == {"kill_switch": True} and env.kill.exists()
+    r = env.client.post("/api/bot/kill-switch", json={"enabled": False})
+    assert r.json() == {"kill_switch": False} and not env.kill.exists()
+
+
+def test_preflight_endpoint_parses_gates_and_uses_client_51(env, monkeypatch):
+    captured = {}
+
+    def fake_run(script, args, timeout):
+        captured["script"] = script
+        captured["args"] = args
+        out = ("Connected clientId=51 account=U3314869 managed=['U3314869']\n"
+               "PASS 1_tws_connected_cash_buffer: TotalCashValue=44000.0\n"
+               "PASS 2_write_access_no_error_321: ok\n"
+               "FAIL 3_realtime_quote: bid=329.0 ask=329.2 spread=0.2 is_delayed=True\n"
+               "PASS 4_historical_no_error_2188: no Error 2188\n"
+               "PASS 5_position_reconciliation: IBKR GLD=0 target_net=0\n"
+               "READY FOR --live: NO\nFailing items: 3_realtime_quote\n")
+        return SimpleNamespace(returncode=1, stdout=out, stderr="")
+    monkeypatch.setattr(api, "_run_script", fake_run)
+    r = env.client.post("/api/preflight")
+    assert r.status_code == 200
+    d = r.json()
+    assert captured["script"] == "check_live_ready.py"
+    assert captured["args"] == ["--client-id", "51"]
+    assert d["ready"] is False
+    assert d["failing"] == ["3_realtime_quote"]
+    assert len(d["checks"]) == 5
+
+
+def test_preflight_timeout_is_structured_failure(env, monkeypatch):
+    def boom(*a, **k):
+        raise api.subprocess.TimeoutExpired(cmd="x", timeout=90)
+    monkeypatch.setattr(api, "_run_script", boom)
+    d = env.client.post("/api/preflight").json()
+    assert d["ready"] is False and d["failing"] == ["preflight_timeout"]
+
+
+def test_flatten_preview_parses_plan(env, monkeypatch):
+    captured = {}
+
+    def fake_run(script, args, timeout):
+        captured["script"] = script
+        captured["args"] = args
+        out = ("GLD position on U3314869: -3 shares\n"
+               "Quote bid=329.0 ask=329.2 last=329.1 spread=0.2 is_delayed=True\n"
+               "Flatten plan: BUY 3 GLD (delta 3) marketable LMT ref=329.2 outsideRth=True\n"
+               "DRY-RUN: no order submitted.\n")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+    monkeypatch.setattr(api, "_run_script", fake_run)
+    d = env.client.get("/api/bot/flatten-preview").json()
+    assert captured["script"] == "flatten_gld.py"
+    assert captured["args"] == ["--client-id", "51"]
+    assert d["ok"] is True
+    assert d["position_qty"] == -3.0 and d["action"] == "BUY" and d["shares"] == 3
+    assert d["account"] == "U3314869"
+    assert d["quote"]["is_delayed"] is True
+
+
+def test_flatten_preview_already_flat(env, monkeypatch):
+    out = ("GLD position on U3314869: 0 shares\n"
+           "FLATTEN: already flat, nothing to do (dry-run plan: no order)\n")
+    monkeypatch.setattr(api, "_run_script", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=out, stderr=""))
+    d = env.client.get("/api/bot/flatten-preview").json()
+    assert d["ok"] is True and d["already_flat"] is True and d["shares"] == 0
+    assert d["plan"] == "No order needed (already flat)"
+
+
+def test_flatten_requires_exact_confirm_and_never_calls_script(env, monkeypatch):
+    def forbidden(*a, **k):
+        raise AssertionError("script must not run without exact confirmation")
+    monkeypatch.setattr(api, "_run_script", forbidden)
+    for body in ({"confirm": ""}, {"confirm": "flatten_gld"}, {"confirm": "yes"}):
+        r = env.client.post("/api/bot/flatten", json=body)
+        assert r.status_code == 400
+
+
+def test_flatten_live_invokes_guarded_script_with_client_51(env, monkeypatch):
+    captured = {}
+
+    def fake_run(script, args, timeout):
+        captured["script"] = script
+        captured["args"] = args
+        out = ("GLD position on U3314869: 2 shares\n"
+               "Live flatten telemetry: {'mode': 'live', 'action': 'SELL', 'qty': 2, "
+               "'status': 'Filled', 'avg_fill_price': 328.95, 'filled_qty': 2}\n"
+               "state.json reset to flat; fill logged to logs/fills.csv\n")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+    monkeypatch.setattr(api, "_run_script", fake_run)
+    r = env.client.post("/api/bot/flatten", json={"confirm": "FLATTEN_GLD"})
+    assert r.status_code == 200
+    d = r.json()
+    assert captured["script"] == "flatten_gld.py"
+    assert captured["args"] == ["--confirm-live", "--client-id", "51"]
+    assert d["ok"] is True and d["status"] == "Filled"
+    assert d["telemetry"]["filled_qty"] == 2
+
+
+def test_live_metrics_zero_fills_graceful():
+    audit = [{"timestamp_et": "2026-12-22T17:00:00-05:00", "mode": "dry-run",
+              "close": "329.6", "spread": "0.25"}]
+    m = api.compute_live_metrics([], audit)
+    assert m["fill_count"] == 0
+    assert m["net_pnl"] == 0.0 and m["realized_pnl"] == 0.0 and m["unrealized_pnl"] == 0.0
+    assert m["equity_curve"] == [] and m["open_qty"] == 0
+    assert m["avg_slippage"] is None
+    assert m["avg_spread"] == 0.25
+
+
+def test_live_metrics_realized_unrealized_and_filters_modes():
+    fills = [
+        {"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "dry-run", "delta": "5",
+         "fill_price": "100", "commission": "1.30", "slippage_vs_close": "0.5", "status": "Filled"},
+        {"timestamp_et": "2026-12-22T11:00:00-05:00", "mode": "live", "delta": "5",
+         "fill_price": "100", "commission": "1.30", "slippage_vs_close": "0.10", "status": "Filled"},
+        {"timestamp_et": "2026-12-22T12:00:00-05:00", "mode": "live", "delta": "-3",
+         "fill_price": "110", "commission": "1.30", "slippage_vs_close": "0.20", "status": "Filled"},
+        {"timestamp_et": "2026-12-22T12:30:00-05:00", "mode": "live", "delta": "2",
+         "fill_price": "", "commission": "", "status": "GUARD_REJECTED"},
+    ]
+    audit = [
+        {"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "dry-run", "close": "100", "spread": "0.5"},
+        {"timestamp_et": "2026-12-22T13:00:00-05:00", "mode": "live", "close": "105", "spread": "0.2"},
+    ]
+    m = api.compute_live_metrics(fills, audit)
+    assert m["fill_count"] == 2
+    assert m["commissions"] == pytest.approx(2.6)
+    assert m["realized_pnl"] == pytest.approx(30.0 - 2.6)
+    assert m["unrealized_pnl"] == pytest.approx(10.0)
+    assert m["net_pnl"] == pytest.approx(37.4)
+    assert m["open_qty"] == 2 and m["avg_cost"] == 100.0
+    assert m["avg_slippage"] == pytest.approx(0.15)
+    assert m["avg_spread"] == pytest.approx(0.2)  # live audit rows preferred
+    assert m["equity_curve"][-1]["equity"] == pytest.approx(37.4)
+    assert len(m["fills"]) == 2
+
+
+def test_analytics_zero_fills_and_missing_cache(env):
+    r = env.client.get("/api/analytics")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["live"]["fill_count"] == 0
+    assert d["simulation"]["available"] is False
+    assert d["benchmarks"]["gld"]["available"] is False
+    assert d["benchmarks"]["spy"]["available"] is False
+
+
+def test_benchmarks_gld_and_spy_from_cache(env):
+    dates = pd.date_range("2026-12-01", periods=5, freq="h", tz="UTC")
+    closes = [100.0, 102.0, 101.0, 105.0, 110.0]
+    df = pd.DataFrame({"date": dates, "open": closes, "high": closes, "low": closes,
+                       "close": closes, "volume": 1})
+    df.to_csv(env.gld, index=False)
+    start_ts = dates[0].timestamp()
+    end_ts = dates[-1].timestamp()
+    env.spy.write_text(json.dumps({
+        "start_ts": start_ts, "end_ts": end_ts, "start_close": 500.0, "end_close": 525.0,
+        "pct_return": 5.0,
+        "series": [[dates[0].isoformat(), 0.0], [dates[-1].isoformat(), 5.0]],
+    }))
+    b = benchmarks.combined_benchmarks()
+    assert b["gld"]["available"] is True
+    assert b["gld"]["pct_return"] == pytest.approx(10.0)
+    assert b["spy"]["available"] is True and b["spy"]["from_cache"] is True
+    assert b["spy"]["pct_return"] == pytest.approx(5.0)
+
+
+def test_spy_offline_fallback_and_fetch(env, monkeypatch):
+    monkeypatch.setattr(benchmarks.urllib.request, "urlopen",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
+    out = benchmarks.spy_benchmark(1000.0, 5000.0)
+    assert out["available"] is False
+    # With a stale cache, offline fetch falls back to the cache.
+    env.spy.write_text(json.dumps({
+        "start_ts": 1.0, "end_ts": 10.0, "start_close": 500.0, "end_close": 550.0,
+        "pct_return": 10.0, "series": [["2026-12-01T00:00:00+00:00", 0.0],
+                                        ["2026-12-02T00:00:00+00:00", 10.0]]}))
+    out = benchmarks.spy_benchmark(1000.0, 5000.0)
+    assert out["available"] is True and out["pct_return"] == pytest.approx(10.0)
+
+
+def test_spy_fetch_parses_yahoo_and_writes_cache(env, monkeypatch):
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            payload = {"chart": {"result": [{
+                "timestamp": [1000, 2000, 3000],
+                "indicators": {"quote": [{"close": [100.0, None, 120.0]}]}}]}}
+            return json.dumps(payload).encode()
+    monkeypatch.setattr(benchmarks.urllib.request, "urlopen", lambda *a, **k: Resp())
+    out = benchmarks.spy_benchmark(900.0, 3100.0, fetch=True)
+    assert out["available"] is True
+    assert out["pct_return"] == pytest.approx(20.0)
+    assert env.spy.exists()
+
+
+def test_analytics_with_gld_cache_replay_and_benchmarks(env):
+    n = 160
+    dates = pd.date_range("2026-12-01", periods=n, freq="h", tz="UTC")
+    closes = [100.0 + i * 0.05 for i in range(n)]
+    df = pd.DataFrame({"date": dates, "open": closes, "high": [c + 0.5 for c in closes],
+                       "low": [c - 0.5 for c in closes], "close": closes, "volume": 1})
+    df.to_csv(env.gld, index=False)
+    env.spy.write_text(json.dumps({
+        "start_ts": dates[0].timestamp(), "end_ts": dates[-1].timestamp(),
+        "start_close": 500.0, "end_close": 525.0, "pct_return": 5.0,
+        "series": [[dates[0].isoformat(), 0.0], [dates[-1].isoformat(), 5.0]]}))
+    d = env.client.get("/api/analytics").json()
+    sim = d["simulation"]
+    assert sim["available"] is True
+    assert set(sim["strategies"]) == {"S0", "S1", "Combined"}
+    assert sim["strategies"]["Combined"]["summary"]["trades"] >= 0
+    # Summary must be JSON-safe (no inf).
+    assert sim["strategies"]["S0"]["summary"]["profit_factor"] in (None,) or \
+        isinstance(sim["strategies"]["S0"]["summary"]["profit_factor"], float)
+    assert d["benchmarks"]["gld"]["available"] is True
+    assert d["benchmarks"]["gld"]["pct_return"] > 0
+    assert d["benchmarks"]["spy"]["pct_return"] == pytest.approx(5.0)
+
+
+def test_attach_live_window_aligns_sim(env):
+    live = {"equity_curve": [{"t": "2026-12-22T12:00:00-05:00", "equity": 5.0}]}
+    sim = {"available": True, "strategies": {"Combined": {"trades": [
+        {"exit_time": "2026-12-21T10:00:00-05:00", "net_pnl": 100.0},
+        {"exit_time": "2026-12-22T13:00:00-05:00", "net_pnl": 7.0},
+        {"exit_time": "2026-12-22T14:00:00-05:00", "net_pnl": -2.0},
+    ]}}}
+    api.attach_live_window(sim, live)
+    assert sim["live_window"]["start"] == "2026-12-22T12:00:00-05:00"
+    pts = sim["live_window"]["strategies"]["Combined"]
+    assert [p["equity"] for p in pts] == [7.0, 5.0]
+
+
+def test_logs_endpoint_limits(env):
+    rows = "".join(f"2026-12-22T{i:02d}:00:00-05:00,dry-run,row{i}\n" for i in range(60))
+    env.audit.write_text(AUDIT_HEADER + rows)
+    env.fills.write_text(FILLS_HEADER + "f1\n" * 3)
+    env.daemon_dry.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
+    d = env.client.get("/api/logs").json()
+    assert len(d["audit"]) == 50 and d["audit"][-1]["bar_time_et"] == "row59"
+    assert len(d["fills"]) == 3
+    assert d["daemon"]["file"] == "daemon.log"
+    assert len(d["daemon"]["lines"]) == 80
+    assert d["daemon"]["lines"][-1] == "line 99"
+
+
+def test_pid_alive_checks():
+    assert api.pid_alive(os.getpid()) is True
+    assert api.pid_alive(999999999) is False
+    assert api.pid_alive(0) is False
+
+
+def test_spa_serving_and_api_404(env):
+    (env.dist / "index.html").write_text("<html>app</html>")
+    (env.dist / "favicon.svg").write_text("<svg/>")
+    r = env.client.get("/")
+    assert r.status_code == 200 and "app" in r.text
+    r = env.client.get("/some/spa/route")
+    assert r.status_code == 200 and "app" in r.text
+    r = env.client.get("/favicon.svg")
+    assert r.status_code == 200 and "<svg" in r.text
+    r = env.client.get("/api/does-not-exist")
+    assert r.status_code == 404
+    outside = env.tmp / "secret.txt"
+    outside.write_text("secret")
+    r = env.client.get("/..%2Fsecret.txt")
+    assert "secret" not in r.text
+
+
+def test_loopback_and_client_id_constants():
+    assert api.HOST == "127.0.0.1" and api.PORT == 8765
+    assert api.DASH_CLIENT_ID == "51"
+    assert api.DASH_CLIENT_ID not in ("50", "42")

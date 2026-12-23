@@ -1,0 +1,719 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { Activity, OctagonAlert, Play, Square, TrendingUp } from 'lucide-react'
+
+import { DataTable, type Column } from './components/DataTable'
+import { Kpi } from './components/Kpi'
+import { LineChart, fmtStamp, type ChartSeries } from './components/LineChart'
+import { Overlay } from './components/Overlay'
+import { Panel } from './components/Panel'
+import { Pill } from './components/Pill'
+import { Spinner } from './components/Spinner'
+import { TextTabs } from './components/TextTabs'
+import { ToastProvider, useToast } from './components/Toast'
+import {
+  ApiError,
+  getJSON,
+  postJSON,
+  type Analytics,
+  type Check,
+  type FlattenPreview,
+  type FlattenResult,
+  type Logs,
+  type Position,
+  type Status,
+} from './lib/api'
+import { cx } from './lib/cx'
+
+const signedUsd = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}$${Math.abs(n).toFixed(2)}`
+const usd = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toFixed(2)}`
+const moneyValue = (n: number) => `${n < 0 ? '−' : ''}$${Math.abs(n).toFixed(2)}`
+const px = (v: number | string | null | undefined, digits = 2) => {
+  const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
+  return Number.isFinite(n) ? n.toFixed(digits) : '—'
+}
+const pctStr = (v: number | null | undefined) =>
+  v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
+const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
+const pfStr = (pack: { profit_factor: number | null; profit_factor_inf: boolean }) =>
+  pack.profit_factor_inf ? '∞' : pack.profit_factor === null ? '—' : pack.profit_factor.toFixed(2)
+
+type ChartView = 'Simulation' | 'Benchmarks' | 'Live'
+type LogTab = 'Fills' | 'Audit' | 'Daemon log'
+
+function StatusPill({ mode }: { mode: Status['mode'] }) {
+  const label = mode === 'live' ? 'LIVE' : mode === 'dry-run' ? 'DRY-RUN' : 'STOPPED'
+  const tone =
+    mode === 'live'
+      ? 'border-risk/80 bg-risk/10 text-risk'
+      : mode === 'dry-run'
+        ? 'border-fg/40 bg-fg/[0.04] text-fg'
+        : 'border-line text-muted'
+  const dot = mode === 'live' ? 'animate-pulse-line bg-risk' : mode === 'dry-run' ? 'bg-fg' : 'bg-faint'
+  return (
+    <span className={cx('caps inline-flex h-7 items-center gap-2 rounded-full border px-3 text-[10.5px]', tone)}>
+      <span aria-hidden="true" className={cx('size-1.5 rounded-full', dot)} />
+      {label}
+    </span>
+  )
+}
+
+function PositionCell({ p }: { p: Position }) {
+  return (
+    <span
+      className={cx(
+        'caps inline-flex items-center gap-2 text-[10.5px]',
+        p.side === 'SHORT' ? 'text-risk' : p.side === 'FLAT' ? 'text-muted' : 'text-fg',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cx('size-1.5 rounded-full', p.side === 'SHORT' ? 'bg-risk' : p.side === 'FLAT' ? 'bg-faint' : 'bg-fg')}
+      />
+      {p.side}
+    </span>
+  )
+}
+
+function Dashboard() {
+  const toast = useToast()
+  const [status, setStatus] = useState<Status | null>(null)
+  const [analytics, setAnalytics] = useState<Analytics | null>(null)
+  const [logs, setLogs] = useState<Logs | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [preflight, setPreflight] = useState<{ failing: string[]; checks: Check[] } | null>(null)
+  const [flattenOpen, setFlattenOpen] = useState(false)
+  const [flattenPreview, setFlattenPreview] = useState<FlattenPreview | null>(null)
+  const [flattenLoading, setFlattenLoading] = useState(false)
+  const [flattenConfirm, setFlattenConfirm] = useState('')
+  const [flattenResult, setFlattenResult] = useState<FlattenResult | null>(null)
+  const [logTab, setLogTab] = useState<LogTab>('Fills')
+  const [chartView, setChartView] = useState<ChartView>('Simulation')
+  const firstLoad = useRef(true)
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      setStatus(await getJSON<Status>('/api/status'))
+    } catch {
+      /* keep last known status; backend may be restarting */
+    }
+  }, [])
+  const refreshSlow = useCallback(async () => {
+    try {
+      const [a, l] = await Promise.all([getJSON<Analytics>('/api/analytics'), getJSON<Logs>('/api/logs')])
+      setAnalytics(a)
+      setLogs(l)
+    } catch {
+      /* keep last known data */
+    }
+  }, [])
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshStatus(), refreshSlow()])
+  }, [refreshStatus, refreshSlow])
+
+  useEffect(() => {
+    void refreshAll().then(() => {
+      firstLoad.current = false
+    })
+    const fast = window.setInterval(() => void refreshStatus(), 5000)
+    const slow = window.setInterval(() => void refreshSlow(), 15000)
+    return () => {
+      window.clearInterval(fast)
+      window.clearInterval(slow)
+    }
+  }, [refreshAll, refreshStatus, refreshSlow])
+
+  const startBot = async (mode: 'live' | 'dry-run') => {
+    setBusy(mode === 'live' ? 'start-live' : 'start-dry')
+    try {
+      const res = await postJSON<{ pid: number; mode: string; log: string }>('/api/bot/start', { mode })
+      toast.show({ tone: 'success', title: `Bot started (${mode})`, body: `PID ${res.pid} · log ${res.log}` })
+      await refreshAll()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const detail = err.detail as { message?: string; failing?: string[]; checks?: Check[] }
+        if (detail.checks && detail.checks.length > 0) {
+          setPreflight({ failing: detail.failing ?? [], checks: detail.checks })
+        }
+        toast.show({
+          tone: 'error',
+          title: detail.message ?? err.message,
+          body: detail.failing?.length ? `Failing gates: ${detail.failing.join(', ')}` : undefined,
+        })
+      } else {
+        toast.show({ tone: 'error', title: 'Could not start bot', body: err instanceof Error ? err.message : String(err) })
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const stopBot = async () => {
+    setBusy('stop')
+    try {
+      const res = await postJSON<{ stopped: boolean; message: string }>('/api/bot/stop')
+      toast.show({ tone: res.stopped ? 'success' : 'info', title: res.message })
+      await refreshAll()
+    } catch (err) {
+      toast.show({ tone: 'error', title: 'Stop failed', body: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const toggleKillSwitch = async () => {
+    const next = !(status?.kill_switch ?? false)
+    setBusy('kill')
+    try {
+      await postJSON('/api/bot/kill-switch', { enabled: next })
+      toast.show({
+        tone: next ? 'info' : 'success',
+        title: next ? 'KILL_SWITCH enabled' : 'KILL_SWITCH removed',
+        body: next ? 'New entries are blocked. Exits still work.' : 'New entries are allowed again.',
+      })
+      await refreshAll()
+    } catch (err) {
+      toast.show({ tone: 'error', title: 'Kill-switch failed', body: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const openFlatten = async () => {
+    setFlattenOpen(true)
+    setFlattenPreview(null)
+    setFlattenConfirm('')
+    setFlattenResult(null)
+    setFlattenLoading(true)
+    try {
+      setFlattenPreview(await getJSON<FlattenPreview>('/api/bot/flatten-preview'))
+    } catch (err) {
+      setFlattenPreview({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setFlattenLoading(false)
+    }
+  }
+
+  const runFlatten = async () => {
+    if (flattenConfirm !== 'FLATTEN_GLD') return
+    setBusy('flatten')
+    try {
+      const res = await postJSON<FlattenResult>('/api/bot/flatten', { confirm: flattenConfirm })
+      setFlattenResult(res)
+      toast.show({
+        tone: res.ok ? 'success' : 'error',
+        title: res.ok ? `Flatten ${res.status ?? 'complete'}` : 'Flatten failed',
+        body: res.ok ? 'GLD only on U3314869.' : 'Read the script output in the dialog.',
+      })
+      await refreshAll()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setFlattenResult({ ok: false, error: msg, output: '' })
+      toast.show({ tone: 'error', title: 'Flatten failed', body: msg })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const live = analytics?.live
+  const sim = analytics?.simulation
+  const bench = analytics?.benchmarks
+  const combined = sim && sim.available ? sim.strategies.Combined : null
+  const s0 = status?.positions.S0
+  const s1 = status?.positions.S1
+
+  const kpiNet = live?.net_pnl ?? 0
+  const kpiRealized = live?.realized_pnl ?? 0
+  const kpiUnrealized = live?.unrealized_pnl ?? 0
+  const kpiTarget = status?.target_net ?? 0
+  const ibkrNow = status?.latest_audit?.current_ibkr_qty ?? null
+
+  const chartSeries = useMemo<ChartSeries[]>(() => {
+    if (chartView === 'Simulation' && sim && sim.available) {
+      const colors = { S0: 'var(--fg)', S1: 'var(--high)', Combined: 'var(--risk)' } as const
+      return (['Combined', 'S0', 'S1'] as const).map((name) => ({
+        name,
+        color: colors[name],
+        points: sim.strategies[name].equity_curve.map((p) => ({ t: p.t, v: p.equity })),
+      }))
+    }
+    if (chartView === 'Benchmarks' && bench) {
+      return [
+        { name: 'GLD buy & hold', color: 'var(--fg)', points: (bench.gld.series ?? []).map(([t, v]) => ({ t, v })) },
+        { name: 'SPY buy & hold', color: 'var(--risk)', points: (bench.spy.series ?? []).map(([t, v]) => ({ t, v })) },
+      ]
+    }
+    if (chartView === 'Live' && live) {
+      return [{ name: 'Live equity', color: 'var(--risk)', points: live.equity_curve.map((p) => ({ t: p.t, v: p.equity })) }]
+    }
+    return []
+  }, [chartView, sim, bench, live])
+
+  const chartFormat = chartView === 'Benchmarks' ? (v: number) => `${v.toFixed(2)}%` : usd
+
+  const positionColumns: Column<{ name: string } & Position>[] = [
+    { key: 'name', label: 'Strategy', width: '90px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
+    { key: 'side', label: 'Side', width: '110px', cell: (r) => <PositionCell p={r} /> },
+    { key: 'qty', label: 'Qty', align: 'right', width: '70px', cell: (r) => r.qty || '—' },
+    { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => px(r.entry_price) },
+    { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => px(r.sl_price) },
+    { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => px(r.tp_price) },
+    { key: 'target', label: 'Target net', align: 'right', width: '1fr', cell: (r) => signedUsd(0).length ? `${r.target_net > 0 ? '+' : ''}${r.target_net}` : '0' },
+  ]
+
+  const fillColumns: Column<Record<string, string>>[] = [
+    { key: 'timestamp_et', label: 'Time (ET)', width: 'minmax(170px,1.1fr)', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
+    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
+    { key: 'delta', label: 'Delta', align: 'right', width: '70px', cell: (r) => r.delta || '—' },
+    { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => px(r.fill_price) },
+    { key: 'slippage_vs_close', label: 'Slip', align: 'right', width: '80px', cell: (r) => px(r.slippage_vs_close, 3) },
+    { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => px(r.commission) },
+    { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
+  ]
+
+  const auditColumns: Column<Record<string, string>>[] = [
+    { key: 'timestamp_et', label: 'Time (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
+    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
+    { key: 'bar_time_et', label: 'Bar (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.bar_time_et)}</span> },
+    { key: 'close', label: 'Close', align: 'right', width: '80px', cell: (r) => px(r.close) },
+    { key: 'bid', label: 'Bid', align: 'right', width: '80px', cell: (r) => px(r.bid) },
+    { key: 'ask', label: 'Ask', align: 'right', width: '80px', cell: (r) => px(r.ask) },
+    { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => px(r.spread, 3) },
+    { key: 's0_signal', label: 'S0 sig', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
+    { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
+    { key: 'target_net', label: 'Target', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
+    { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{r.hypothetical_order || '—'}</span> },
+  ]
+
+  const flattenedAction = status?.running ? (status.mode === 'live' ? 'LIVE' : 'DRY-RUN') : 'STOPPED'
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-bg text-fg">
+      <a
+        href="#main"
+        className="caps pointer-events-none fixed top-3 left-3 z-[70] inline-flex min-h-10 -translate-y-16 items-center rounded-full bg-fg px-4 py-2.5 text-[11px] text-bg opacity-0 transition-[translate,opacity] focus-visible:pointer-events-auto focus-visible:translate-y-0 focus-visible:opacity-100"
+      >
+        Skip to content
+      </a>
+      <div className="mx-auto w-full max-w-[1304px] flex-1 px-4 pt-4 sm:px-8 sm:pt-5">
+        <header className="flex animate-rise flex-wrap items-center justify-between gap-x-6 gap-y-4">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-6 gap-y-1.5">
+            <h1 className="flex items-center gap-3 font-serif text-[30px] leading-none font-normal tracking-[-0.012em] sm:text-[34px]">
+              <Activity className="size-[25px] translate-y-px" strokeWidth={1.6} aria-hidden="true" />
+              GOLD-USD IBKR Bot
+            </h1>
+            <p className="caps tnum text-[11px] text-muted sm:text-[12px]">
+              GLD <span aria-hidden="true" className="text-faint">/</span> U3314869{' '}
+              <span aria-hidden="true" className="text-faint">/</span> 127.0.0.1
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <StatusPill mode={status?.mode ?? 'stopped'} />
+            {status?.kill_switch && (
+              <span className="caps inline-flex h-7 items-center gap-1.5 rounded-full border border-risk/80 bg-risk/10 px-3 text-[10.5px] text-risk">
+                <OctagonAlert className="size-3" strokeWidth={2} aria-hidden="true" />
+                KILL_SWITCH
+              </span>
+            )}
+            <span className="caps tnum text-[10.5px] text-muted">
+              Heartbeat {clock(status?.heartbeat)}
+            </span>
+          </div>
+        </header>
+
+        <main id="main" className="pb-16">
+          {/* Control bar */}
+          <section
+            aria-label="Bot controls"
+            className="mt-5 flex animate-rise flex-wrap items-center gap-2.5 border-y border-line py-4 [animation-delay:60ms]"
+          >
+            <Pill
+              variant="solid"
+              icon={<Play strokeWidth={1.75} />}
+              disabled={busy !== null || (status?.running ?? false)}
+              loading={busy === 'start-live'}
+              onClick={() => void startBot('live')}
+            >
+              Start Live (Preflight Gated)
+            </Pill>
+            <Pill
+              variant="outline"
+              icon={<Play strokeWidth={1.75} />}
+              disabled={busy !== null || (status?.running ?? false)}
+              loading={busy === 'start-dry'}
+              onClick={() => void startBot('dry-run')}
+            >
+              Start Dry-Run
+            </Pill>
+            <Pill
+              variant="ghost"
+              icon={<Square strokeWidth={1.75} />}
+              disabled={busy !== null || !(status?.running ?? false)}
+              loading={busy === 'stop'}
+              onClick={() => void stopBot()}
+            >
+              Stop Bot
+            </Pill>
+            <Pill
+              variant={status?.kill_switch ? 'solid' : 'outline'}
+              icon={<OctagonAlert strokeWidth={1.75} />}
+              disabled={busy !== null}
+              loading={busy === 'kill'}
+              onClick={() => void toggleKillSwitch()}
+            >
+              {status?.kill_switch ? 'Resume Entries (KILL_SWITCH)' : 'Pause Entries (KILL_SWITCH)'}
+            </Pill>
+            <Pill
+              variant="danger"
+              icon={<TrendingUp strokeWidth={1.75} />}
+              disabled={busy !== null}
+              onClick={() => void openFlatten()}
+            >
+              Flatten GLD Only
+            </Pill>
+            <span className="caps tnum ml-auto text-[10.5px] text-muted">
+              {status?.running ? `PID ${status.pid ?? '—'} · ` : ''}
+              {flattenedAction}
+            </span>
+          </section>
+
+          {/* KPI strip */}
+          <section
+            aria-label="Key metrics"
+            className="grid grid-cols-2 border-b-2 border-rule sm:grid-cols-5 [&>*]:border-line [&>*:nth-child(odd)]:border-r sm:[&>*:not(:last-child)]:border-r"
+          >
+            <Kpi
+              className="border-b border-line sm:border-b-0"
+              label="Net live P&L"
+              value={kpiNet}
+              format={moneyValue}
+              note={`${live?.fill_count ?? 0} live fills`}
+              alert={kpiNet < 0}
+              delay={80}
+            />
+            <Kpi
+              className="border-b border-line sm:border-b-0"
+              label="Realized P&L"
+              value={kpiRealized}
+              format={moneyValue}
+              note={`comm ${usd(live?.commissions ?? 0)}`}
+              alert={kpiRealized < 0}
+              delay={140}
+            />
+            <Kpi
+              className="border-b border-line sm:border-b-0"
+              label="Unrealized P&L"
+              value={kpiUnrealized}
+              format={moneyValue}
+              note={live && live.open_qty ? `open ${live.open_qty} @ ${px(live.avg_cost)}` : 'flat'}
+              alert={kpiUnrealized < 0}
+              delay={200}
+            />
+            <Kpi
+              label="Open net shares (target)"
+              value={kpiTarget}
+              format={(n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(Math.round(n))}`}
+              note={`IBKR ${ibkrNow === null || ibkrNow === undefined ? '—' : ibkrNow}`}
+              alert={ibkrNow !== null && ibkrNow !== undefined && Number(ibkrNow) !== kpiTarget}
+              delay={260}
+            />
+            <Kpi
+              label="Sim baseline · Combined"
+              value={combined?.summary.net_pnl ?? 0}
+              format={moneyValue}
+              note={combined ? `${combined.summary.trades} trades · PF ${pfStr(combined.summary)}` : 'no replay data'}
+              alert={(combined?.summary.net_pnl ?? 0) < 0}
+              delay={320}
+            />
+          </section>
+
+          {/* Central chart panel */}
+          <div className="mt-8 sm:mt-10">
+            <Panel
+              id="performance"
+              title="Performance"
+              meta={
+                chartView === 'Benchmarks' && bench?.gld.available
+                  ? `${bench.gld.start ? fmtStamp(bench.gld.start) : ''} → ${bench.gld.end ? fmtStamp(bench.gld.end) : ''}`
+                  : chartView === 'Live'
+                    ? 'live fills only'
+                    : sim && sim.available
+                      ? `${sim.bars} H1 bars`
+                      : ''
+              }
+              actions={<TextTabs label="Chart view" options={['Simulation', 'Benchmarks', 'Live'] as const} value={chartView} onChange={setChartView} />}
+            >
+              <div className="mt-6">
+                <LineChart series={chartSeries} format={chartFormat} label={`${chartView} chart`} />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                {chartSeries.map((s) => (
+                  <span key={s.name} className="caps inline-flex items-center gap-2 text-[10.5px] text-muted">
+                    <span aria-hidden="true" className="size-1.5 rounded-full" style={{ background: s.color }} />
+                    {s.name}
+                  </span>
+                ))}
+                {chartView === 'Benchmarks' && (
+                  <span className="caps tnum ml-auto text-[10.5px] text-muted">
+                    GLD {pctStr(bench?.gld.pct_return)} · SPY {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-8 grid gap-x-10 gap-y-6 border-t border-line pt-6 lg:grid-cols-2">
+                <div>
+                  <h3 className="caps text-[10.5px] text-muted">Simulation · replay on GLD H1</h3>
+                  {sim && sim.available ? (
+                    <div className="mt-3 grid grid-cols-[80px_repeat(5,1fr)] gap-x-3 gap-y-2 font-mono text-[13px]">
+                      <span className="caps text-[10px] text-muted">Strat</span>
+                      <span className="caps text-right text-[10px] text-muted">Trades</span>
+                      <span className="caps text-right text-[10px] text-muted">Win</span>
+                      <span className="caps text-right text-[10px] text-muted">PF</span>
+                      <span className="caps text-right text-[10px] text-muted">Max DD</span>
+                      <span className="caps text-right text-[10px] text-muted">Net</span>
+                      {(['S0', 'S1', 'Combined'] as const).map((name) => {
+                        const sum = sim.strategies[name].summary
+                        return (
+                          <div key={name} className="contents tnum border-t border-line-soft pt-2">
+                            <span className="pt-2 text-[12px]">{name}</span>
+                            <span className="pt-2 text-right">{sum.trades}</span>
+                            <span className="pt-2 text-right">{(sum.win_rate * 100).toFixed(1)}%</span>
+                            <span className="pt-2 text-right">{pfStr(sum)}</span>
+                            <span className="pt-2 text-right">{usd(sum.max_dd)}</span>
+                            <span className={cx('pt-2 text-right', sum.net_pnl < 0 && 'text-risk')}>{signedUsd(sum.net_pnl)}</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-[13px] text-muted">Replay data is not available.</p>
+                  )}
+                </div>
+                <div>
+                  <h3 className="caps text-[10.5px] text-muted">Market benchmarks · buy &amp; hold</h3>
+                  <div className="mt-3 grid grid-cols-[120px_1fr_1fr] gap-x-3 gap-y-2 font-mono text-[13px]">
+                    <span className="caps text-[10px] text-muted">Symbol</span>
+                    <span className="caps text-right text-[10px] text-muted">Return</span>
+                    <span className="caps text-right text-[10px] text-muted">Source</span>
+                    <span>S&amp;P 500 · SPY</span>
+                    <span className={cx('tnum text-right', (bench?.spy.pct_return ?? 0) < 0 && 'text-risk')}>
+                      {bench?.spy.available ? pctStr(bench.spy.pct_return) : 'unavailable'}
+                    </span>
+                    <span className="text-right text-[12px] text-muted">{bench?.spy.available ? (bench.spy.from_cache ? 'cache' : 'yahoo') : 'offline'}</span>
+                    <span>Gold · GLD</span>
+                    <span className={cx('tnum text-right', (bench?.gld.pct_return ?? 0) < 0 && 'text-risk')}>
+                      {bench?.gld.available ? pctStr(bench.gld.pct_return) : 'unavailable'}
+                    </span>
+                    <span className="text-right text-[12px] text-muted">H1 cache</span>
+                  </div>
+                  {live && live.fill_count > 0 && (
+                    <p className="mt-3 font-mono text-[12px] text-muted">
+                      Live fees: avg slip {live.avg_slippage === null ? '—' : live.avg_slippage.toFixed(3)} · avg spread{' '}
+                      {live.avg_spread === null ? '—' : live.avg_spread.toFixed(3)} · comm {usd(live.commissions)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </Panel>
+          </div>
+
+          {/* Positions */}
+          <div className="mt-8 sm:mt-10">
+            <Panel
+              id="positions"
+              title="Open positions"
+              meta={`${status?.state_source ?? 'state.json'} · target net ${kpiTarget > 0 ? '+' : ''}${kpiTarget}`}
+            >
+              <div className="mt-6">
+                <DataTable
+                  label="Open positions"
+                  columns={positionColumns}
+                  rows={
+                    s0 && s1
+                      ? [
+                          { name: 'S0', ...s0 },
+                          { name: 'S1', ...s1 },
+                        ]
+                      : []
+                  }
+                  rowKey={(r) => r.name}
+                  minWidth={620}
+                  enterDelay={0}
+                />
+              </div>
+              {status?.latest_audit && (
+                <p className="caps tnum mt-4 text-[10.5px] text-muted">
+                  Last bar {clock(status.latest_audit.bar_time_et)} · close {px(status.latest_audit.close)} · S0 sig{' '}
+                  {status.latest_audit.s0_signal ?? '—'} · S1 sig {status.latest_audit.s1_signal ?? '—'} · order{' '}
+                  {status.latest_audit.hypothetical_order || '—'}
+                </p>
+              )}
+            </Panel>
+          </div>
+
+          {/* Activity */}
+          <div className="mt-8 sm:mt-10">
+            <Panel
+              id="activity"
+              title="Activity"
+              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `${logs?.audit.length ?? 0} rows`}
+              actions={<TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />}
+            >
+              <div className="mt-6">
+                {logTab === 'Fills' && (
+                  <DataTable
+                    label="Fills"
+                    columns={fillColumns}
+                    rows={logs?.fills ?? []}
+                    rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
+                    minWidth={780}
+                    enterDelay={0}
+                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
+                  />
+                )}
+                {logTab === 'Audit' && (
+                  <DataTable
+                    label="Audit log, last 50 rows"
+                    columns={auditColumns}
+                    rows={logs?.audit ?? []}
+                    rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
+                    minWidth={1180}
+                    enterDelay={0}
+                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No audit rows yet.</p>}
+                  />
+                )}
+                {logTab === 'Daemon log' && (
+                  <pre className="scroll-thin max-h-[380px] overflow-auto rounded-[3px] border border-line-soft bg-bg/60 p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-muted">
+                    {logs?.daemon.lines.length ? logs.daemon.lines.join('\n') : 'No daemon log output yet.'}
+                  </pre>
+                )}
+              </div>
+            </Panel>
+          </div>
+
+          <footer className="caps mt-12 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5 text-[10px] text-faint">
+            <span>Localhost only · 127.0.0.1:8765</span>
+            <span>GLD / U3314869 · on-demand IBKR calls use clientId 51</span>
+          </footer>
+        </main>
+      </div>
+
+      {/* Preflight modal */}
+      <Overlay open={preflight !== null} onClose={() => setPreflight(null)} label="Preflight result" kind="modal">
+        <div className="p-6 sm:p-8">
+          <h2 className="font-serif text-[24px] leading-none">Live preflight failed</h2>
+          <p className="mt-2 text-[13px] text-muted">Fix the failing gates. The live bot did not start.</p>
+          <ul className="mt-5 space-y-2.5">
+            {preflight?.checks.map((c) => (
+              <li key={c.name} className="border-t border-line pt-2.5 font-mono text-[12.5px]">
+                <div className="flex items-center gap-2">
+                  <span className={cx('caps text-[10px]', c.ok ? 'text-muted' : 'text-risk')}>{c.ok ? 'PASS' : 'FAIL'}</span>
+                  <span>{c.name}</span>
+                </div>
+                <div className="mt-1 break-words text-muted">{c.detail}</div>
+              </li>
+            ))}
+          </ul>
+          {preflight?.failing && preflight.failing.length > 0 && (
+            <p className="caps mt-5 text-[10.5px] text-risk">Failing: {preflight.failing.join(', ')}</p>
+          )}
+          <div className="mt-6 flex justify-end">
+            <Pill variant="solid" onClick={() => setPreflight(null)}>
+              Close
+            </Pill>
+          </div>
+        </div>
+      </Overlay>
+
+      {/* Flatten modal */}
+      <Overlay open={flattenOpen} onClose={() => setFlattenOpen(false)} label="Flatten GLD only" kind="modal">
+        <div className="p-6 sm:p-8">
+          <h2 className="font-serif text-[24px] leading-none">Flatten GLD only</h2>
+          <p className="mt-2 text-[13px] text-muted">
+            Sends a guarded marketable limit for GLD on account U3314869 only. No other symbol is touched.
+          </p>
+
+          <div className="mt-5 rounded-[3px] border border-line bg-bg/40 p-4 font-mono text-[13px]">
+            {flattenLoading ? (
+              <span className="inline-flex items-center gap-2 text-muted">
+                <Spinner label="Loading preview" /> Reading GLD position on U3314869…
+              </span>
+            ) : flattenPreview ? (
+              flattenPreview.ok ? (
+                <div className="grid grid-cols-[130px_1fr] gap-y-2">
+                  <span className="caps text-[10px] text-muted">GLD position</span>
+                  <span className="tnum">{flattenPreview.position_qty ?? '—'} shares</span>
+                  <span className="caps text-[10px] text-muted">Planned action</span>
+                  <span className={cx(flattenPreview.shares ? 'text-risk' : '')}>{flattenPreview.plan ?? 'No order needed'}</span>
+                  {flattenPreview.quote && (
+                    <>
+                      <span className="caps text-[10px] text-muted">Quote</span>
+                      <span className="tnum text-muted">
+                        bid {px(flattenPreview.quote.bid)} / ask {px(flattenPreview.quote.ask)}
+                        {flattenPreview.quote.is_delayed ? ' · delayed' : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <span className="text-risk">Preview failed: {flattenPreview.error ?? 'unknown error'}</span>
+              )
+            ) : null}
+          </div>
+
+          {flattenPreview && !flattenPreview.already_flat && (
+            <>
+              <label className="caps mt-5 block text-[10.5px] text-muted" htmlFor="flatten-confirm">
+                Type FLATTEN_GLD to confirm
+              </label>
+              <input
+                id="flatten-confirm"
+                value={flattenConfirm}
+                onChange={(e) => setFlattenConfirm(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="FLATTEN_GLD"
+                className="mt-2 h-11 w-full rounded-[3px] border border-line bg-bg px-3 font-mono text-[14px] tracking-[0.08em] text-fg outline-none placeholder:text-faint focus-visible:border-risk"
+              />
+            </>
+          )}
+
+          {flattenResult && (
+            <div className="mt-5">
+              <p className={cx('caps text-[10.5px]', flattenResult.ok ? 'text-fg' : 'text-risk')}>
+                {flattenResult.ok ? `Flatten result: ${flattenResult.status ?? 'done'}` : `Flatten failed${flattenResult.error ? `: ${flattenResult.error}` : ''}`}
+              </p>
+              {flattenResult.output && (
+                <pre className="scroll-thin mt-2 max-h-[180px] overflow-auto rounded-[3px] border border-line-soft bg-bg/60 p-3 font-mono text-[11.5px] whitespace-pre-wrap text-muted">
+                  {flattenResult.output}
+                </pre>
+              )}
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
+            <Pill variant="ghost" onClick={() => setFlattenOpen(false)}>
+              Cancel
+            </Pill>
+            <Pill
+              variant="danger"
+              loading={busy === 'flatten'}
+              disabled={busy !== null || !flattenPreview?.ok || !flattenPreview.shares || flattenConfirm !== 'FLATTEN_GLD'}
+              onClick={() => void runFlatten()}
+            >
+              Flatten GLD Only
+            </Pill>
+          </div>
+        </div>
+      </Overlay>
+    </div>
+  )
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <Dashboard />
+    </ToastProvider>
+  )
+}

@@ -9,3 +9,6 @@ state_dry.json
 data/
 logs/
 KILL_SWITCH
+dashboard/node_modules/
+dashboard/dist/
+data/spy_cache.json
