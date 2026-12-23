@@ -117,6 +117,46 @@ def _read_csv_rows(path: Path) -> list[dict]:
         return []
 
 
+AUDIT_FIELDS = (
+    "timestamp_et", "mode", "bar_time_et", "close", "bid", "ask", "spread",
+    "is_delayed", "s0_signal", "s1_signal", "s0_side", "s0_qty", "s1_side",
+    "s1_qty", "target_net", "current_ibkr_qty", "delta", "hypothetical_order",
+    "strategy_events", "notes",
+)
+LEGACY_AUDIT_FIELDS = (
+    "timestamp_et", "bar_time_et", "close", "bid", "ask", "spread",
+    "is_delayed", "s0_signal", "s1_signal", "s0_side", "s0_qty", "s1_side",
+    "s1_qty", "target_net", "current_ibkr_qty", "delta", "hypothetical_order",
+    "notes",
+)
+
+
+def _read_audit_rows(path: Path) -> list[dict]:
+    """Read logs/audit.csv and align legacy 18-column rows with AUDIT_FIELDS.
+
+    Old rows lack mode and strategy_events. Files can mix 18-column and
+    20-column rows under either header. Map by row width, not header.
+    """
+    try:
+        with Path(path).open(newline="", encoding="utf-8", errors="replace") as f:
+            raw = list(csv.reader(f))
+    except OSError:
+        return []
+    out = []
+    for row in raw[1:]:
+        if not row or all(not c.strip() for c in row):
+            continue
+        if len(row) == len(LEGACY_AUDIT_FIELDS):
+            d = {k: row[i] for i, k in enumerate(LEGACY_AUDIT_FIELDS)}
+            d["mode"] = ""
+            d["strategy_events"] = ""
+        else:
+            d = {k: row[i] if i < len(row) else ""
+                 for i, k in enumerate(AUDIT_FIELDS)}
+        out.append(d)
+    return out
+
+
 def _tail_lines(path: Path, n: int) -> list[str]:
     p = Path(path)
     if not p.exists():
@@ -191,7 +231,7 @@ def build_status() -> dict:
     use_dry = mode == "dry-run"
     active_path = STATE_DRY if use_dry else STATE_LIVE
     raw = _load_state(active_path)
-    audit_rows = _read_csv_rows(AUDIT_CSV)
+    audit_rows = _read_audit_rows(AUDIT_CSV)
     latest = audit_rows[-1] if audit_rows else None
     latest_audit = None
     if latest is not None:
@@ -676,7 +716,7 @@ def api_bot_flatten(body: FlattenBody) -> dict:
 @app.get("/api/analytics")
 def api_analytics() -> dict:
     fills = _read_csv_rows(FILLS_CSV)
-    audit = _read_csv_rows(AUDIT_CSV)
+    audit = _read_audit_rows(AUDIT_CSV)
     live = compute_live_metrics(fills, audit)
     try:
         df = benchmarks.load_gld_bars(GLD_CACHE)
@@ -702,7 +742,7 @@ def api_logs() -> dict:
     mode = detect_mode(running)
     log_path = _active_daemon_log(running, mode)
     return {
-        "audit": _read_csv_rows(AUDIT_CSV)[-50:],
+        "audit": _read_audit_rows(AUDIT_CSV)[-50:],
         "fills": _read_csv_rows(FILLS_CSV),
         "daemon": {
             "file": log_path.name if log_path else None,

@@ -437,6 +437,64 @@ def test_logs_endpoint_limits(env):
     assert d["daemon"]["lines"][-1] == "line 99"
 
 
+OLD_AUDIT_HEADER = ("timestamp_et,bar_time_et,close,bid,ask,spread,is_delayed,"
+                    "s0_signal,s1_signal,s0_side,s0_qty,s1_side,s1_qty,target_net,"
+                    "current_ibkr_qty,delta,hypothetical_order,notes\n")
+
+
+def _csv(seq):
+    return ",".join(str(x) for x in seq) + "\n"
+
+
+def test_audit_legacy_rows_without_mode_align(env):
+    legacy_row = _csv([
+        "2026-12-22T12:53:14-05:00", "2026-12-22T11:00:00-05:00", "329.3",
+        "", "", "", "True", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        "NOOP", "delayed quote"])
+    new_row = _csv([
+        "2026-12-22T13:18:44-05:00", "dry-run", "2026-12-22T12:00:00-05:00", "328.54",
+        "", "", "", "True", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        "NOOP", "", "delayed quote"])
+    env.audit.write_text(OLD_AUDIT_HEADER + legacy_row + new_row)
+    d = env.client.get("/api/logs").json()
+    assert len(d["audit"]) == 2
+    first, second = d["audit"]
+    assert first["mode"] == ""
+    assert first["bar_time_et"] == "2026-12-22T11:00:00-05:00"
+    assert first["close"] == "329.3"
+    assert first["hypothetical_order"] == "NOOP"
+    assert first["notes"] == "delayed quote"
+    assert second["mode"] == "dry-run"
+    assert second["bar_time_et"] == "2026-12-22T12:00:00-05:00"
+    assert second["close"] == "328.54"
+    # Status uses the last row and must not shift fields.
+    s = env.client.get("/api/status").json()
+    assert s["latest_audit"]["mode"] == "dry-run"
+    assert s["latest_audit"]["bar_time_et"] == "2026-12-22T12:00:00-05:00"
+    assert s["latest_audit"]["close"] == "328.54"
+    assert s["latest_audit"]["hypothetical_order"] == "NOOP"
+
+
+def test_audit_legacy_row_under_new_header(env):
+    old_row = _csv([
+        "2026-12-22T12:53:14-05:00", "2026-12-22T11:00:00-05:00", "329.3",
+        "", "", "", "True", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        "NOOP", "delayed quote"])
+    new_row = _csv([
+        "2026-12-22T17:15:16-05:00", "dry-run", "2026-12-22T16:00:00-05:00", "329.6",
+        "", "", "", "True", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        "NOOP", "", "delayed quote"])
+    env.audit.write_text(AUDIT_HEADER + old_row + new_row)
+    d = env.client.get("/api/logs").json()
+    old, new = d["audit"]
+    assert old["mode"] == ""
+    assert old["bar_time_et"] == "2026-12-22T11:00:00-05:00"
+    assert old["close"] == "329.3"
+    assert old["hypothetical_order"] == "NOOP"
+    assert new["bar_time_et"] == "2026-12-22T16:00:00-05:00"
+    assert new["close"] == "329.6"
+
+
 def test_pid_alive_checks():
     assert api.pid_alive(os.getpid()) is True
     assert api.pid_alive(999999999) is False
