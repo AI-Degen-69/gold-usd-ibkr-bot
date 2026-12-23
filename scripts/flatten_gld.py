@@ -32,9 +32,11 @@ def main(argv=None) -> int:
                     help="print flatten plan only (default; read-only connection)")
     ap.add_argument("--confirm-live", action="store_true",
                     help="submit a real flatten order (Phase 3B: NOT run live)")
+    ap.add_argument("--client-id", type=int, default=config.CLIENT_ID,
+                    help="IBKR clientId (dashboard uses 51; never 50 live bot or 42 finance-os)")
     args = ap.parse_args(argv)
 
-    ib = connect_ib(readonly=not args.confirm_live)
+    ib = connect_ib(readonly=not args.confirm_live, client_id=args.client_id)
     try:
         contract = gld_contract(ib)
         qty = actual_gld_qty(ib)

@@ -5,6 +5,7 @@ Checks: (1) connected + cash buffer, (2) write access via whatIfOrder
 (5) IBKR position == state.json target_net. Prints READY FOR --live: YES/NO.
 """
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -23,7 +24,12 @@ def exit_code(ready: bool) -> int:
     return 0 if ready else 1
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Live-readiness preflight (read-only + whatIf preview)")
+    ap.add_argument("--client-id", type=int, default=config.CLIENT_ID,
+                    help="IBKR clientId (dashboard uses 51; never 50 live bot or 42 finance-os)")
+    args = ap.parse_args([] if argv is None else argv)  # tests call main() with no argv
+    client_id = args.client_id
     ib = IB()
     errors = []
 
@@ -38,7 +44,7 @@ def main() -> int:
 
     ib.errorEvent += on_error
     try:
-        ib.connect(config.TWS_HOST, config.TWS_PORT, clientId=config.CLIENT_ID,
+        ib.connect(config.TWS_HOST, config.TWS_PORT, clientId=client_id,
                    readonly=False, timeout=10)
     except Exception as exc:
         print(f"FAIL 1_tws_connected_cash_buffer: CONNECT_FAILED {type(exc).__name__}: {exc}")
@@ -47,7 +53,7 @@ def main() -> int:
         return 1
     try:
         contract = gld_contract(ib)
-        print(f"Connected clientId={config.CLIENT_ID} account={config.ACCOUNT_ID} "
+        print(f"Connected clientId={client_id} account={config.ACCOUNT_ID} "
               f"managed={ib.managedAccounts()}")
         # Reconciliation is against LIVE state (state.json), never state_dry.json.
         checks = collect_checks(ib, contract, BotState.load(Path(config.STATE_LIVE_PATH)), errors)
@@ -63,4 +69,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
