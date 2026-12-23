@@ -40,7 +40,7 @@ def _num(v):
 
 
 def _valid_pair(bid, ask) -> bool:
-    return bid is not None and ask is not None and bid > 0 and ask > 0
+    return bid is not None and ask is not None and bid > 0 and ask >= bid
 
 
 def _stream_quote(ib: IB, contract, timeout: float = 3.0) -> dict:
@@ -117,7 +117,7 @@ def _bid_ask_bar_quote(ib: IB, contract, max_age_sec: float = 60.0,
     ask = _num(getattr(bar, "high", None))
     if not (ask is not None and ask > 0):
         ask = _num(getattr(bar, "close", None))
-    if not _valid_pair(bid, ask) or bid > ask:
+    if not _valid_pair(bid, ask):
         return None
     return {"bid": bid, "ask": ask}
 
@@ -149,7 +149,9 @@ def get_quote(ib: IB, contract, wait_sec: float = 3.0) -> dict:
             "bid": None, "ask": None, "last": None,
             "is_delayed": False, "market_data_type": None}
         if _valid_pair(t2["bid"], t2["ask"]):
-            quote, tier = t2, "tier2_arca"
+            quote, tier = dict(t2), "tier2_arca"
+            if quote["last"] is None:
+                quote["last"] = t1["last"]
         else:
             last = t1["last"] if t1["last"] is not None else t2["last"]
             mdt = t2["market_data_type"] if t2["market_data_type"] is not None \

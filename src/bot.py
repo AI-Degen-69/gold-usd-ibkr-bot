@@ -217,6 +217,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
                 symbol="GLD", account=config.ACCOUNT_ID, target_net=net["target_net"],
                 is_entry=is_entry, action=action, bid=quote["bid"], ask=quote["ask"],
                 spread=quote["spread"], is_delayed=quote["is_delayed"],
+                source_tier=quote.get("source_tier"),
                 cash_total_usd=_cash_usd(ib), estimated_cost=abs(delta) * ref,
                 max_total_net_shares=config.MAX_TOTAL_NET_SHARES, max_spread=max_spread)
             if mode == "dry-run":

@@ -113,6 +113,28 @@ def test_preflight_verdict_fails_delayed_quote():
     assert v["ready"] is False and "3_realtime_quote" in v["failing"]
 
 
+def test_preflight_verdict_fails_tier3_bid_ask_quote():
+    q = dict(GREEN_QUOTE, source_tier="tier3_bid_ask")
+    checks = make_checks(cash_usd=44000.0, had_error_321=False, quote=q,
+                         had_error_2188=False, ibkr_qty=0, target_net=0)
+    v = verdict(checks)
+    assert v["ready"] is False and "3_realtime_quote" in v["failing"]
+
+
+def test_run_cycle_blocks_tier3_bid_ask_entry(tmp_path, monkeypatch):
+    fake_ib = _patch_cycle_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(bot, "get_quote", lambda ib, c: {
+        "bid": 100.0, "ask": 100.2, "last": 100.1, "spread": 0.2,
+        "is_delayed": False, "source": "bid_ask", "source_tier": "tier3_bid_ask",
+        "market_data_type": None})
+    state = BotState()
+    state.save = lambda *a, **k: None
+    row = bot.run_cycle(fake_ib, SimpleNamespace(symbol="GLD"), state, mode="dry-run",
+                        kill_path=tmp_path / "nope")
+    assert "dry-run guard preview" in row["notes"]
+    assert "BID_ASK" in row["notes"]
+
+
 def _patch_cycle_env(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "AUDIT_PATH", tmp_path / "audit.csv")
     monkeypatch.setattr(bot, "fetch_gld_h1", lambda ib, c: _signal_frame_s1())

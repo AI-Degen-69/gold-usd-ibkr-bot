@@ -170,6 +170,27 @@ def test_tier2_skipped_when_arca_qualification_fails():
     assert ib.cancels == ["SMART"]
 
 
+def test_tier2_keeps_smart_last_when_arca_has_none():
+    smart = FakeTicker(last=331.0, marketDataType=1)
+    arca = FakeTicker(bid=330.95, ask=331.05, last=None, marketDataType=1, visible_after=1)
+    ib = FakeIB(smart_ticker=smart, arca_ticker=arca)
+    q = ibkr.get_quote(ib, _contract(), wait_sec=3)
+    assert q["source_tier"] == "tier2_arca" and q["last"] == 331.0
+
+
+def test_crossed_streaming_pair_rejected_and_falls_through():
+    crossed = FakeTicker(bid=331.1, ask=331.0, last=331.0, marketDataType=1)
+    arca = FakeTicker(bid=330.95, ask=331.05, last=331.0, marketDataType=1, visible_after=1)
+    ib = FakeIB(smart_ticker=crossed, arca_ticker=arca)
+    q = ibkr.get_quote(ib, _contract(), wait_sec=3)
+    assert q["source_tier"] == "tier2_arca"
+    assert q["bid"] == 330.95 and q["ask"] == 331.05
+
+    ib = FakeIB(smart_ticker=crossed, arca_ticker=crossed)
+    q = ibkr.get_quote(ib, _contract(), wait_sec=0)
+    assert q["bid"] is None and q["ask"] is None and q["source_tier"] == "none"
+
+
 def test_delayed_quote_detection_preserved():
     tick = FakeTicker(delayedBid=330.0, delayedAsk=330.2, delayedLast=330.1,
                       marketDataType=3)
