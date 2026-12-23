@@ -5,8 +5,31 @@
   bound to loopback only (127.0.0.1:8765).
 .EXAMPLE
   pwsh -File scripts\run_dashboard.ps1
+  pwsh -File scripts\run_dashboard.ps1 -Background
 #>
+param(
+    [switch]$Background
+)
+
 $ErrorActionPreference = 'Stop'
+
+if ($Background) {
+    $LogDir = Join-Path $PSScriptRoot '..\logs'
+    New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+    $OutLog = Join-Path $LogDir 'dashboard.log'
+    $ErrLog = Join-Path $LogDir 'dashboard.err.log'
+    $Pwsh = (Get-Process -Id $PID).Path
+    $Proc = Start-Process -FilePath $Pwsh `
+        -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"" `
+        -WorkingDirectory (Split-Path -Parent $PSScriptRoot) `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog `
+        -PassThru
+    Write-Host "Dashboard started in background (PID $($Proc.Id)) at http://127.0.0.1:8765"
+    Write-Host "Logs: $OutLog"
+    exit 0
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
