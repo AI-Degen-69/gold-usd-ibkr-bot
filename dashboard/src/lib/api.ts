@@ -17,6 +17,7 @@ export type Status = {
   mode: 'live' | 'dry-run' | 'stopped'
   kill_switch: boolean
   heartbeat: string | null
+  liveness: { timestamp: string; kind: 'liveness' | 'heartbeat'; connected: boolean | null } | null
   state_source: string
   positions: { S0: Position; S1: Position }
   target_net: number
