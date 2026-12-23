@@ -175,6 +175,22 @@ def latest_heartbeat() -> str | None:
     return None
 
 
+def latest_liveness() -> dict | None:
+    """Most recent LIVENESS (pre-bar check-in) or HEARTBEAT line in events.log."""
+    for line in reversed(_tail_lines(EVENTS_LOG, 400)):
+        if " LIVENESS " in line:
+            kind, connected = "liveness", None
+            m = re.search(r"connected=(True|False)", line)
+            if m:
+                connected = m.group(1) == "True"
+        elif " HEARTBEAT " in line:
+            kind, connected = "heartbeat", None
+        else:
+            continue
+        return {"timestamp": line.split(" ", 1)[0], "kind": kind, "connected": connected}
+    return None
+
+
 def _read_bot_meta() -> dict | None:
     try:
         data = json.loads(Path(BOT_META).read_text(encoding="utf-8"))
@@ -245,6 +261,7 @@ def build_status() -> dict:
         "running": running, "pid": pid, "mode": mode,
         "kill_switch": Path(KILL_SWITCH).exists(),
         "heartbeat": latest_heartbeat(),
+        "liveness": latest_liveness(),
         "state_source": active_path.name,
         "positions": {"S0": s0, "S1": s1},
         "target_net": s0["target_net"] + s1["target_net"],
@@ -330,6 +347,16 @@ def terminate_pid(pid: int, wait: float = 5.0) -> bool:
                 time.sleep(0.2)
             if pid_alive(pid):
                 os.kill(pid, signal.SIGTERM)
+                term_deadline = time.time() + 2.0
+                while time.time() < term_deadline and pid_alive(pid):
+                    time.sleep(0.1)
+            if pid_alive(pid):
+                # Windowless processes may ignore CTRL_BREAK/SIGTERM signals.
+                try:
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                                   capture_output=True, timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
                 term_deadline = time.time() + 2.0
                 while time.time() < term_deadline and pid_alive(pid):
                     time.sleep(0.1)
@@ -620,9 +647,14 @@ def api_bot_start(body: StartBody) -> dict:
     kwargs = dict(cwd=str(REPO_ROOT), stdin=subprocess.DEVNULL,
                   stdout=subprocess.STDOUT, stderr=subprocess.STDOUT, close_fds=True)
     if os.name == "nt":
+        # Headless: DETACHED_PROCESS + CREATE_NO_WINDOW is invalid and spawns
+        # a blank Windows Terminal window on Windows 11. Hide explicitly.
         kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
-                                   | subprocess.DETACHED_PROCESS
                                    | subprocess.CREATE_NO_WINDOW)
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = startupinfo
     else:
         kwargs["start_new_session"] = True
     with log_path.open("a", encoding="utf-8") as log_f:

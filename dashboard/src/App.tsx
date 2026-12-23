@@ -46,6 +46,14 @@ const tickPct = (n: number) => {
 const pctStr = (v: number | null | undefined) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
+/** HH:MM in the browser's local timezone (e.g. 21:40 IST), for the alive check. */
+const localHM = (iso: string | null | undefined) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? '—'
+    : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+}
 const pfStr = (pack: { profit_factor: number | null; profit_factor_inf: boolean }) =>
   pack.profit_factor_inf ? '∞' : pack.profit_factor === null ? '—' : pack.profit_factor.toFixed(2)
 
@@ -66,11 +74,11 @@ function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }
   const label = mode === 'live' ? 'LIVE' : mode === 'dry-run' ? 'DRY-RUN' : 'STOPPED'
   const tone =
     mode === 'live'
-      ? 'border-risk/80 bg-risk/15 text-risk font-semibold'
+      ? 'border-emerald-400/70 bg-emerald-400/15 text-emerald-300 font-semibold'
       : mode === 'dry-run'
-        ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300 font-medium'
+        ? 'border-sky-400/50 bg-sky-400/10 text-sky-300 font-medium'
         : 'border-line bg-panel text-muted'
-  const dot = mode === 'live' ? 'animate-pulse-line bg-risk' : mode === 'dry-run' ? 'bg-emerald-400' : 'bg-faint'
+  const dot = mode === 'live' ? 'animate-pulse-line bg-emerald-400' : mode === 'dry-run' ? 'bg-sky-400' : 'bg-faint'
   return (
     <span className={cx('caps tnum inline-flex h-8 items-center gap-2 rounded-full border px-3.5 text-[11px] tracking-[0.18em]', tone)}>
       <span aria-hidden="true" className={cx('size-2 rounded-full', dot)} />
@@ -427,8 +435,27 @@ function Dashboard() {
           aria-label="Bot telemetry"
           className="caps tnum mt-4 flex animate-rise flex-wrap items-center gap-x-6 gap-y-2 border-t border-line pt-3 text-[11px] text-muted [animation-delay:40ms]"
         >
-          <span>
-            Last heartbeat <span className="text-fg">{clock(status?.heartbeat)}</span>
+          <span
+            title={
+              status?.liveness
+                ? `Last check ${clock(status.liveness.timestamp)} (${status.liveness.kind}) · Last H1 bar ${clock(status?.heartbeat)}`
+                : `Last H1 bar ${clock(status?.heartbeat)}`
+            }
+          >
+            Alive check <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
+            <span aria-hidden="true" className="text-faint">
+              ·
+            </span>{' '}
+            {status?.liveness?.connected === false ? (
+              <span className="text-risk">TWS reconnecting</span>
+            ) : status?.liveness ? (
+              <>
+                <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-emerald-400 align-middle" />
+                TWS OK
+              </>
+            ) : (
+              <span className="text-faint">TWS —</span>
+            )}
           </span>
           <span>
             GLD quote{' '}

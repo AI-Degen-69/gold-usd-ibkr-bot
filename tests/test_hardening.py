@@ -228,6 +228,46 @@ def test_next_wake_boundary_floor():
     assert bot.next_wake(_et_dt(16, 15, 14), 915) == _et_dt(17, 15, 15)
 
 
+def test_liveness_checkpoints_before_h1_wake_without_drift():
+    # :30/:40/:50/:55 before the :00:10 wake; wake itself never shifts.
+    now = _et_dt(15, 0, 18)
+    wake = bot.next_wake(now, 10)
+    assert wake == _et_dt(16, 0, 10)
+    assert bot.next_liveness_checkpoints(now, wake) == [
+        _et_dt(15, 30, 0), _et_dt(15, 40, 0), _et_dt(15, 50, 0), _et_dt(15, 55, 0)]
+    assert bot.next_wake(now, 10) == wake
+    # 915s offset: checkpoints stop at the wake, next hour's :30 is past it.
+    now = _et_dt(15, 17, 25)
+    wake = bot.next_wake(now, 915)
+    assert bot.next_liveness_checkpoints(now, wake) == [
+        _et_dt(15, 30, 0), _et_dt(15, 40, 0), _et_dt(15, 50, 0), _et_dt(15, 55, 0)]
+    # Strictly between: past checkpoints and exact-now are excluded.
+    assert bot.next_liveness_checkpoints(_et_dt(15, 32, 0), _et_dt(16, 0, 10)) == [
+        _et_dt(15, 40, 0), _et_dt(15, 50, 0), _et_dt(15, 55, 0)]
+    assert bot.next_liveness_checkpoints(_et_dt(15, 30, 0), _et_dt(16, 0, 10))[0] == _et_dt(15, 40, 0)
+    assert bot.next_liveness_checkpoints(_et_dt(15, 56, 0), _et_dt(16, 0, 10)) == []
+
+
+def test_liveness_checkpoint_never_trades_and_reconnects(monkeypatch):
+    logged = []
+    monkeypatch.setattr(bot, "event_log", logged.append)
+    monkeypatch.setattr(bot, "run_cycle",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not trade")))
+    wake = _et_dt(16, 0, 10)
+    ok_ib = SimpleNamespace(isConnected=lambda: True)
+    ib, contract = bot.liveness_checkpoint(ok_ib, "live", wake)
+    assert ib is ok_ib and contract is None
+    assert logged[-1].startswith("LIVENESS ok mode=live connected=True next_cycle=")
+    # Disconnected: one clean reconnect, reported connected=False on failure-free path.
+    dead = SimpleNamespace(isConnected=lambda: False, disconnect=lambda: None)
+    fresh = SimpleNamespace(isConnected=lambda: True)
+    monkeypatch.setattr(bot, "connect_ib", lambda readonly=True: fresh)
+    monkeypatch.setattr(bot, "gld_contract", lambda ib_: "GLD")
+    ib, contract = bot.liveness_checkpoint(dead, "dry-run", wake, readonly=True)
+    assert ib is fresh and contract == "GLD"
+    assert "connected=True" in logged[-1]
+
+
 def test_duplicate_bar_noop_same_bar(tmp_path, monkeypatch):
     fake_ib = _patch_cycle_env(monkeypatch, tmp_path)
     dry_state = tmp_path / "state_dry.json"

@@ -135,7 +135,40 @@ def _fake_popen(monkeypatch, calls):
     monkeypatch.setattr(api.subprocess, "Popen", FakePopen)
 
 
-def test_start_dry_run_spawns_detached_and_writes_lock(env, monkeypatch):
+def test_latest_liveness_parses_liveness_and_heartbeat(env):
+    assert api.latest_liveness() is None
+    env.events.write_text(
+        "2026-12-22T16:40:00-05:00 LIVENESS ok mode=dry-run connected=True next_cycle=2026-12-22T17:00:10-05:00\n"
+        "2026-12-22T17:00:26-05:00 HEARTBEAT cycle ok mode=dry-run target_net=0 ibkr=0\n")
+    assert api.latest_liveness() == {
+        "timestamp": "2026-12-22T17:00:26-05:00", "kind": "heartbeat", "connected": None}
+    env.events.write_text(
+        "2026-12-22T17:00:26-05:00 HEARTBEAT cycle ok mode=dry-run target_net=0 ibkr=0\n"
+        "2026-12-22T17:30:00-05:00 LIVENESS ok mode=live connected=False next_cycle=2026-12-22T18:00:10-05:00\n")
+    assert api.latest_liveness() == {
+        "timestamp": "2026-12-22T17:30:00-05:00", "kind": "liveness", "connected": False}
+    d = env.client.get("/api/status").json()
+    assert d["liveness"]["kind"] == "liveness" and d["liveness"]["connected"] is False
+    assert d["heartbeat"] == "2026-12-22T17:00:26-05:00"  # intact for backwards compat
+
+
+def test_start_windows_spawn_is_headless_without_detached(env, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("Windows spawn flags only")
+    calls = []
+    _fake_popen(monkeypatch, calls)
+    r = env.client.post("/api/bot/start", json={"mode": "dry-run"})
+    assert r.status_code == 200
+    flags = calls[0][1]["creationflags"]
+    assert flags & api.subprocess.CREATE_NO_WINDOW
+    assert flags & api.subprocess.CREATE_NEW_PROCESS_GROUP
+    assert not flags & api.subprocess.DETACHED_PROCESS
+    si = calls[0][1]["startupinfo"]
+    assert si.dwFlags & api.subprocess.STARTF_USESHOWWINDOW
+    assert si.wShowWindow == api.subprocess.SW_HIDE
+
+
+def test_start_dry_run_spawns_and_writes_lock(env, monkeypatch):
     calls = []
     _fake_popen(monkeypatch, calls)
     r = env.client.post("/api/bot/start", json={"mode": "dry-run"})

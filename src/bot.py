@@ -307,13 +307,75 @@ def sleep_seconds(now_et: datetime, delay_offset_sec: int) -> float:
     return (next_wake(now_et, delay_offset_sec) - now_et).total_seconds()
 
 
-def sleep_until_next_cycle(offset_sec: int) -> None:
+LIVENESS_MINUTES = (30, 40, 50, 55)  # 30m/20m/10m/5m before the H1 bar closes
+
+
+def next_liveness_checkpoints(now_et: datetime, wake_time: datetime) -> list[datetime]:
+    """Pre-bar-close checkpoints strictly between `now_et` and `wake_time`.
+
+    Pure clock math on absolute times, so chunked sleeping never shifts
+    the anchored H1 wake (e.g. :00:10).
+    """
+    out: list[datetime] = []
+    hour = now_et.replace(minute=0, second=0, microsecond=0)
+    while hour < wake_time:
+        for minute in LIVENESS_MINUTES:
+            cp = hour.replace(minute=minute)
+            if now_et < cp < wake_time:
+                out.append(cp)
+        hour += timedelta(hours=1)
+    return out
+
+
+def liveness_checkpoint(ib, mode: str, wake_time: datetime, readonly: bool = True):
+    """Verify TWS liveness only. Never signals, audit rows, or orders.
+
+    Returns (ib, contract_or_None); contract is set only after a reconnect.
+    """
+    connected = bool(ib.isConnected()) if ib is not None else False
+    contract = None
+    if ib is not None and not connected:
+        try:
+            ib.disconnect()
+        except Exception:
+            pass
+        try:
+            new_ib = connect_ib(readonly=readonly)
+            contract = gld_contract(new_ib)
+            connected = bool(new_ib.isConnected())
+            ib = new_ib
+        except Exception:
+            connected = False
+    event_log(f"LIVENESS ok mode={mode} connected={connected} "
+              f"next_cycle={wake_time.isoformat()}")
+    return ib, contract
+
+
+def sleep_until_next_cycle(offset_sec: int, ib=None, mode: str = "dry-run",
+                           readonly: bool = True):
+    """Sleep to the anchored wake in chunks, running liveness checks en route.
+
+    Returns (ib, contract_or_None); contract is set only if a checkpoint
+    reconnected, so the caller can swap in the fresh connection.
+    """
     now = datetime.now(ET)
     wake = next_wake(now, offset_sec)
     wait = (wake - now).total_seconds()
     if wait > 0:
         print(f"Sleeping {wait:.0f}s until next H1 cycle at {wake.isoformat()}...", flush=True)
-        time.sleep(wait)
+    contract = None
+    for cp in next_liveness_checkpoints(now, wake):
+        chunk = (cp - datetime.now(ET)).total_seconds()
+        if chunk > 0:
+            time.sleep(chunk)
+        if ib is not None:
+            ib, new_contract = liveness_checkpoint(ib, mode, wake, readonly)
+            if new_contract is not None:
+                contract = new_contract
+    remaining = (wake - datetime.now(ET)).total_seconds()
+    if remaining > 0:
+        time.sleep(remaining)
+    return ib, contract
 
 
 def main(argv=None) -> int:
@@ -402,7 +464,11 @@ def main(argv=None) -> int:
                 continue
             if args.once:
                 break
-            sleep_until_next_cycle(args.delay_offset_sec)
+            ib, new_contract = sleep_until_next_cycle(
+                args.delay_offset_sec, ib=ib, mode=args.mode, readonly=readonly)
+            if new_contract is not None:  # a liveness checkpoint reconnected
+                ib.errorEvent += _on_error
+                contract = new_contract
     finally:
         try:
             ib.disconnect()
