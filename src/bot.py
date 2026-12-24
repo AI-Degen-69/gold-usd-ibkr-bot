@@ -374,7 +374,7 @@ def handle_intrabar_exits(ib, contract, state: BotState, quote: dict, *,
     if spread is None and bid is not None and ask is not None:
         spread = ask - bid
     if spread is None or spread > max_spread:
-        event_log(f"INTRABAR_BLOCKED spread={spread} > {max_spread} "
+        event_log(f"INTRABAR_BLOCKED spread={spread} (cap {max_spread}) "
                   f"triggered={','.join(t[0] for t in triggered)}; will retry")
         return []
 

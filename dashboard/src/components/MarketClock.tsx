@@ -35,7 +35,7 @@ export function MarketClock({ variant }: MarketClockProps) {
       style={{ '--mc-accent': info.color } as CSSProperties}
       tabIndex={0}
       role="group"
-      aria-label="US Market Clock"
+      aria-label={`US Market Clock · ${info.clock.hh}:${info.clock.mm} New York · ${info.sessionLabel}`}
       aria-describedby={tipId}
     >
       <Icon className="mc-icon" strokeWidth={1.5} style={{ color: info.color }} aria-hidden="true" />
