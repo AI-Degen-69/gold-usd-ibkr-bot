@@ -50,6 +50,15 @@ const tickPct = (n: number) => {
 }
 const pctStr = (v: number | null | undefined) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
+const replayPeriod = (start?: string, end?: string) => {
+  if (!start || !end) return null
+  const ms = new Date(end).getTime() - new Date(start).getTime()
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  const days = ms / 86_400_000
+  if (days >= 60) return `${Math.round(days / 30.44)} month`
+  if (days >= 14) return `${Math.round(days / 7)} week`
+  return `${Math.max(1, Math.round(days))} day`
+}
 const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
 const timeOnly = (iso: string | null | undefined) => {
   const c = clock(iso)
@@ -136,24 +145,10 @@ function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }
   )
 }
 
-function KillSwitchBadge({ active }: { active: boolean }) {
-  return (
-    <span
-      className={cx(
-        'caps inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[10.5px] tracking-[0.16em]',
-        active ? 'border-risk/80 bg-risk/15 text-risk font-semibold' : 'border-line bg-panel/60 text-muted',
-      )}
-    >
-      <OctagonAlert className="size-3.5" strokeWidth={2} aria-hidden="true" />
-      KILL_SWITCH: {active ? 'PAUSED' : 'OFF'}
-    </span>
-  )
-}
-
 function DayPager({ days, selected, onChange }: { days: string[]; selected: string; onChange: (day: string) => void }) {
   const index = days.indexOf(selected)
   return (
-    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-muted">
+    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[12px] text-muted">
       <button
         type="button"
         disabled={index <= 0}
@@ -181,7 +176,7 @@ function PositionCell({ p }: { p: Position }) {
   return (
     <span
       className={cx(
-        'caps inline-flex items-center gap-2 text-[10.5px]',
+        'caps inline-flex items-center gap-2 text-[12px]',
         p.side === 'SHORT' ? 'text-risk' : p.side === 'FLAT' ? 'text-muted' : 'text-fg',
       )}
     >
@@ -339,6 +334,7 @@ function Dashboard() {
   const live = analytics?.live
   const sim = analytics?.simulation
   const bench = analytics?.benchmarks
+  const simPeriod = replayPeriod(bench?.gld.start, bench?.gld.end)
   const combined = sim && sim.available ? sim.strategies.Combined : null
   const s0 = status?.positions.S0
   const s1 = status?.positions.S1
@@ -478,7 +474,7 @@ function Dashboard() {
       cell: (r) => {
         const n = Number(r.delta)
         if (!r.delta || !Number.isFinite(n) || n === 0) return '—'
-        return <span className={cx('caps text-[10.5px]', n < 0 ? 'text-risk' : 'text-emerald-400')}>{n < 0 ? 'SELL' : 'BUY'}</span>
+        return <span className={cx('caps text-[12px]', n < 0 ? 'text-risk' : 'text-emerald-400')}>{n < 0 ? 'SELL' : 'BUY'}</span>
       },
     },
     {
@@ -519,7 +515,7 @@ function Dashboard() {
     { key: 'fill_price', label: 'Fill Px', align: 'right', width: 'minmax(100px,0.9fr)', cell: (r) => usdPx(r.fill_price) },
     { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(76px,0.7fr)', cell: (r) => usdPx(r.commission) },
     { key: 'status', label: 'Status', width: 'minmax(110px,1fr)', cell: (r) => fillStatus(r.status) },
-    { key: 'mode', label: 'Mode', width: 'minmax(70px,0.7fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
+    { key: 'mode', label: 'Mode', width: 'minmax(70px,0.7fr)', cell: (r) => <span className="caps text-[12px]">{r.mode || '—'}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -545,7 +541,7 @@ function Dashboard() {
     { key: 's1_signal', label: 'S1 sig.', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
     { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
     { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{orderText(r.hypothetical_order)}</span> },
-    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
+    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => <span className="caps text-[12px]">{r.mode || '—'}</span> },
   ]
 
   const fillsDays = useMemo(
@@ -589,9 +585,8 @@ function Dashboard() {
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <MarketClock variant="inline" />
             <StatusPill mode={status?.mode ?? 'stopped'} pid={status?.pid} />
-            <KillSwitchBadge active={status?.kill_switch ?? false} />
+            <MarketClock variant="inline" />
           </div>
         </header>
 
@@ -765,7 +760,7 @@ function Dashboard() {
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5">
                 {chartSeries.map((s) => (
-                  <span key={s.name} className="caps inline-flex items-center gap-2 text-[10.5px] text-muted">
+                  <span key={s.name} className="caps inline-flex items-center gap-2 text-[12px] text-muted">
                     <span
                       aria-hidden="true"
                       className={cx('h-[2px] w-3.5 rounded-full', s.dashed && 'border-b border-dashed bg-transparent')}
@@ -775,13 +770,13 @@ function Dashboard() {
                   </span>
                 ))}
                 {(chartView === 'Benchmarks' || chartView === '% Return') && (
-                  <span className="caps tnum ml-auto text-[10.5px] text-muted">
+                  <span className="caps tnum ml-auto text-[12px] text-muted">
                     GLD: {pctStr(bench?.gld.pct_return)} · SPY: {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
                   </span>
                 )}
               </div>
               {chartView === 'Live' && live && live.fill_count > 0 && (
-                <p className="caps tnum mt-4 border-t border-line pt-3 text-[10.5px] text-muted">
+                <p className="caps tnum mt-4 border-t border-line pt-3 text-[12px] text-muted">
                   EXECUTION: AVG. SLIP:{' '}
                   {live.avg_slippage === null ? (
                     '—'
@@ -797,15 +792,19 @@ function Dashboard() {
 
               <div className="mt-8 grid gap-x-10 gap-y-6 border-t border-line pt-6 lg:grid-cols-2">
                 <div>
-                  <h3 className="caps text-[10.5px] text-muted">Simulation · replay on GLD H1</h3>
+                  <h3 className="caps text-[12px] text-muted">
+                    {sim && sim.available && simPeriod
+                      ? `Simulation · ${simPeriod} replay on 1H GLD`
+                      : 'Simulation · replay on GLD H1'}
+                  </h3>
                   {sim && sim.available ? (
                     <div className="mt-3 grid grid-cols-[80px_repeat(5,1fr)] gap-x-3 gap-y-2 font-mono text-[13px]">
-                      <span className="caps text-[10px] text-muted">Strat.</span>
-                      <span className="caps text-right text-[10px] text-muted">Trades</span>
-                      <span className="caps text-right text-[10px] text-muted">Win</span>
-                      <span className="caps text-right text-[10px] text-muted">PF</span>
-                      <span className="caps text-right text-[10px] text-muted">Max DD</span>
-                      <span className="caps text-right text-[10px] text-muted">Net</span>
+                      <span className="caps text-[11.5px] text-muted">Strat.</span>
+                      <span className="caps text-right text-[11.5px] text-muted">Trades</span>
+                      <span className="caps text-right text-[11.5px] text-muted">Win</span>
+                      <span className="caps text-right text-[11.5px] text-muted">PF</span>
+                      <span className="caps text-right text-[11.5px] text-muted">Max DD</span>
+                      <span className="caps text-right text-[11.5px] text-muted">Net</span>
                       {(['S0', 'S1', 'Combined'] as const).map((name) => {
                         const sum = sim.strategies[name].summary
                         return (
@@ -826,17 +825,17 @@ function Dashboard() {
                 </div>
                 <div>
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="caps text-[10.5px] text-muted">Market benchmarks · buy &amp; hold</h3>
+                    <h3 className="caps text-[12px] text-muted">Market benchmarks · buy &amp; hold</h3>
                     {bench?.gld.available && bench.gld.start && bench.gld.end && (
-                      <span className="caps tnum text-[10px] text-muted">
+                      <span className="caps tnum text-[11.5px] text-muted">
                         {bench.gld.start.slice(0, 10)} → {bench.gld.end.slice(0, 10)}
                       </span>
                     )}
                   </div>
                   <div className="mt-3 grid grid-cols-[120px_1fr_1fr] gap-x-3 gap-y-2 font-mono text-[13px]">
-                    <span className="caps text-[10px] text-muted">Symbol</span>
-                    <span className="caps text-right text-[10px] text-muted">Return</span>
-                    <span className="caps text-right text-[10px] text-muted">Source</span>
+                    <span className="caps text-[11.5px] text-muted">Symbol</span>
+                    <span className="caps text-right text-[11.5px] text-muted">Return</span>
+                    <span className="caps text-right text-[11.5px] text-muted">Source</span>
                     <span>S&amp;P 500 · SPY</span>
                     <span className={cx('tnum text-right', (bench?.spy.pct_return ?? 0) < 0 && 'text-risk')}>
                       {bench?.spy.available ? pctStr(bench.spy.pct_return) : 'unavailable'}
@@ -930,7 +929,7 @@ function Dashboard() {
             </Panel>
           </div>
 
-          <footer className="caps mt-12 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5 text-[10px] text-faint">
+          <footer className="caps mt-12 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-5 text-[11.5px] text-faint">
             <span>Localhost only · 127.0.0.1:8765</span>
             <span>GLD / U3314869 · on-demand IBKR calls use clientId 51</span>
           </footer>
@@ -948,7 +947,7 @@ function Dashboard() {
             {preflight?.checks.map((c) => (
               <li key={c.name} className="border-t border-line pt-2.5 font-mono text-[12.5px]">
                 <div className="flex items-center gap-2">
-                  <span className={cx('caps text-[10px]', c.ok ? 'text-muted' : 'text-risk')}>{c.ok ? 'PASS' : 'FAIL'}</span>
+                  <span className={cx('caps text-[11.5px]', c.ok ? 'text-muted' : 'text-risk')}>{c.ok ? 'PASS' : 'FAIL'}</span>
                   <span>{c.name}</span>
                 </div>
                 <div className="mt-1 break-words text-muted">{c.detail}</div>
@@ -956,7 +955,7 @@ function Dashboard() {
             ))}
           </ul>
           {preflight?.failing && preflight.failing.length > 0 && (
-            <p className="caps mt-5 text-[10.5px] text-risk">Failing: {preflight.failing.join(', ')}</p>
+            <p className="caps mt-5 text-[12px] text-risk">Failing: {preflight.failing.join(', ')}</p>
           )}
           <div className="mt-6 flex justify-end">
             <Pill variant="solid" onClick={() => setPreflight(null)}>
@@ -982,13 +981,13 @@ function Dashboard() {
             ) : flattenPreview ? (
               flattenPreview.ok ? (
                 <div className="grid grid-cols-[130px_1fr] gap-y-2">
-                  <span className="caps text-[10px] text-muted">GLD position</span>
+                  <span className="caps text-[11.5px] text-muted">GLD position</span>
                   <span className="tnum">{flattenPreview.position_qty ?? '—'} shares</span>
-                  <span className="caps text-[10px] text-muted">Planned action</span>
+                  <span className="caps text-[11.5px] text-muted">Planned action</span>
                   <span className={cx(flattenPreview.shares ? 'text-risk' : '')}>{flattenPreview.plan ?? 'No order needed'}</span>
                   {flattenPreview.quote && (
                     <>
-                      <span className="caps text-[10px] text-muted">Quote</span>
+                      <span className="caps text-[11.5px] text-muted">Quote</span>
                       <span className="tnum text-muted">
                         BID: {usdPx(flattenPreview.quote.bid)} / ASK: {usdPx(flattenPreview.quote.ask)}
                         {flattenPreview.quote.is_delayed ? ' · delayed' : ''}
@@ -1004,7 +1003,7 @@ function Dashboard() {
 
           {flattenPreview && !flattenPreview.already_flat && (
             <>
-              <label className="caps mt-5 block text-[10.5px] text-muted" htmlFor="flatten-confirm">
+              <label className="caps mt-5 block text-[12px] text-muted" htmlFor="flatten-confirm">
                 Type FLATTEN_GLD to confirm
               </label>
               <input
@@ -1021,7 +1020,7 @@ function Dashboard() {
 
           {flattenResult && (
             <div className="mt-5">
-              <p className={cx('caps text-[10.5px]', flattenResult.ok ? 'text-fg' : 'text-risk')}>
+              <p className={cx('caps text-[12px]', flattenResult.ok ? 'text-fg' : 'text-risk')}>
                 {flattenResult.ok ? `Flatten result: ${flattenResult.status ?? 'done'}` : `Flatten failed${flattenResult.error ? `: ${flattenResult.error}` : ''}`}
               </p>
               {flattenResult.output && (

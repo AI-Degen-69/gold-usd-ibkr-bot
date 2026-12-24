@@ -145,7 +145,7 @@ export function LineChart({ series, height = 300, format, tickFormat, label }: L
                 className={
                   isZero
                     ? 'tnum fill-fg font-mono text-[11px] font-semibold'
-                    : 'tnum fill-muted font-mono text-[10.5px]'
+                    : 'tnum fill-muted font-mono text-[12px]'
                 }
               >
                 {fmtTick(tick)}
@@ -155,7 +155,7 @@ export function LineChart({ series, height = 300, format, tickFormat, label }: L
                   x={W - R}
                   y={y(tick) - 5}
                   textAnchor="end"
-                  className="caps fill-muted font-mono text-[9px] tracking-[0.16em] opacity-80"
+                  className="caps fill-muted font-mono text-[11px] tracking-[0.16em] opacity-80"
                 >
                   {fmtTick(0)} baseline
                 </text>
@@ -169,7 +169,7 @@ export function LineChart({ series, height = 300, format, tickFormat, label }: L
             x={x(i)}
             y={height - 8}
             textAnchor={i === 0 ? 'start' : i === times.length - 1 ? 'end' : 'middle'}
-            className="tnum fill-muted font-mono text-[10.5px]"
+            className="tnum fill-muted font-mono text-[12px]"
           >
             {fmtStamp(times[i]!)}
           </text>

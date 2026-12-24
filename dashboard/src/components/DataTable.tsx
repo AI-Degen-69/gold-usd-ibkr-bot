@@ -77,7 +77,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowLabel, onRowClic
                     type="button"
                     onClick={() => toggle(c)}
                     className={cx(
-                      'caps group inline-flex min-h-6 max-sm:min-h-10 cursor-pointer items-center gap-1 text-[10.5px] tracking-[0.24em] whitespace-nowrap transition-colors',
+                      'caps group inline-flex min-h-6 max-sm:min-h-10 cursor-pointer items-center gap-1 text-[12px] tracking-[0.24em] whitespace-nowrap transition-colors',
                       active ? 'text-fg' : 'text-muted hover:text-fg',
                       right && 'flex-row-reverse',
                     )}
@@ -88,7 +88,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowLabel, onRowClic
                     </span>
                   </button>
                 ) : (
-                  <span className="caps text-[10.5px] tracking-[0.24em] whitespace-nowrap text-muted">{c.label}</span>
+                  <span className="caps text-[12px] tracking-[0.24em] whitespace-nowrap text-muted">{c.label}</span>
                 )}
               </div>
             )

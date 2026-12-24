@@ -79,7 +79,7 @@ export function ToastCard({ toast, onClose }: { toast: Omit<Toast, 'id'>; onClos
             toast.action!.run()
             onClose?.()
           }}
-          className="caps mt-px h-7 max-sm:h-10 shrink-0 cursor-pointer rounded-full px-2.5 text-[10px] text-fg hover:bg-fg/[0.07]"
+          className="caps mt-px h-7 max-sm:h-10 shrink-0 cursor-pointer rounded-full px-2.5 text-[11.5px] text-fg hover:bg-fg/[0.07]"
         >
           {toast.action.label}
         </button>

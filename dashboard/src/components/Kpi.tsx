@@ -25,7 +25,7 @@ export function Kpi({ label, value, format, note, alert, delay = 0, size = 'lg',
       className={cx('flex animate-rise flex-col items-center justify-center px-3 text-center', sm ? 'py-6' : 'py-7 sm:py-0', className)}
       style={{ animationDelay: `${delay}ms` }}
     >
-      <div className="caps text-[10px] leading-relaxed text-balance text-muted sm:text-[11px] sm:whitespace-nowrap">{label}</div>
+      <div className="caps text-[11px] leading-relaxed text-balance text-muted sm:text-[12px] sm:whitespace-nowrap">{label}</div>
       <div className={cx('tnum font-mono leading-none font-normal tracking-[-0.02em]', sm ? 'mt-3 text-[30px] sm:text-[34px]' : 'mt-3 text-[38px] sm:mt-[18px] sm:text-[50px]')}>
         {format(shown)}
       </div>
