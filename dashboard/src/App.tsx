@@ -366,7 +366,7 @@ function Dashboard() {
       }
       if (sim && sim.available) {
         out.push({
-          name: 'Sim · Combined',
+          name: 'Sim. · Combined',
           color: SERIES_COLORS.combined,
           points: sim.strategies.Combined.equity_curve.map((p) => ({ t: p.t, v: (p.equity / RETURN_BASE_USD) * 100 })),
         })
@@ -401,7 +401,7 @@ function Dashboard() {
       ]
       if (sim && sim.available && sim.live_window?.strategies.Combined?.length) {
         out.push({
-          name: 'Sim (live window)',
+          name: 'Sim. (live window)',
           color: SERIES_COLORS.combined,
           dashed: true,
           points: sim.live_window.strategies.Combined.map((p) => ({ t: p.t, v: p.equity })),
@@ -419,7 +419,7 @@ function Dashboard() {
   const positionColumns: Column<{ name: string } & Position>[] = [
     { key: 'name', label: 'Strategy', width: '80px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
     { key: 'side', label: 'Side', width: '100px', cell: (r) => <PositionCell p={r} /> },
-    { key: 'qty', label: 'Qty', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
+    { key: 'qty', label: 'Qty.', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
     { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => usdPx(r.entry_price) },
     { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => usdPx(r.sl_price) },
     { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => usdPx(r.tp_price) },
@@ -475,9 +475,9 @@ function Dashboard() {
         return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
       },
     },
-    { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => usdPx(r.commission) },
-    { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
-    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => r.mode || '—' },
+    { key: 'commission', label: 'Comm.', align: 'right', width: '70px', cell: (r) => usdPx(r.commission) },
+    { key: 'status', label: 'Status', width: '150px', cell: (r) => r.status || '—' },
+    { key: 'mode', label: 'Mode', width: 'minmax(90px,1fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -499,11 +499,11 @@ function Dashboard() {
     { key: 'bid', label: 'Bid', align: 'right', width: '84px', cell: (r) => usdPx(r.bid) },
     { key: 'ask', label: 'Ask', align: 'right', width: '84px', cell: (r) => usdPx(r.ask) },
     { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => usdPx(r.spread, 2) },
-    { key: 's0_signal', label: 'S0 sig', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
-    { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
+    { key: 's0_signal', label: 'S0 sig.', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
+    { key: 's1_signal', label: 'S1 sig.', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
     { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
     { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{orderText(r.hypothetical_order)}</span> },
-    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
+    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
   const fillsDays = useMemo(
@@ -663,7 +663,7 @@ function Dashboard() {
               label="Realized P&L"
               value={kpiRealized}
               format={moneyValue}
-              note={`COMM: ${usd(live?.commissions ?? 0)}`}
+              note={`COMM.: ${usd(live?.commissions ?? 0)}`}
               alert={kpiRealized < 0}
               delay={140}
             />
@@ -685,7 +685,7 @@ function Dashboard() {
               delay={260}
             />
             <Kpi
-              label="Sim baseline · Combined"
+              label="Sim. baseline · Combined"
               value={combined?.summary.net_pnl ?? 0}
               format={moneyValue}
               note={combined ? `TRADES: ${combined.summary.trades} · PF: ${pfStr(combined.summary)}` : 'NO REPLAY DATA'}
@@ -746,15 +746,15 @@ function Dashboard() {
               </div>
               {chartView === 'Live' && live && live.fill_count > 0 && (
                 <p className="caps tnum mt-4 border-t border-line pt-3 text-[10.5px] text-muted">
-                  EXECUTION: AVG SLIP:{' '}
+                  EXECUTION: AVG. SLIP:{' '}
                   {live.avg_slippage === null ? (
                     '—'
                   ) : (
                     <span className={slipTone(-live.avg_slippage)}>{slipText(-live.avg_slippage)}</span>
                   )}{' '}
-                  <span className="text-faint">·</span> AVG SPREAD:{' '}
+                  <span className="text-faint">·</span> AVG. SPREAD:{' '}
                   {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(2)}`}{' '}
-                  <span className="text-faint">·</span> IBKR COMM: {usd(live.commissions)}
+                  <span className="text-faint">·</span> IBKR COMM.: {usd(live.commissions)}
                 </p>
               )}
 
@@ -763,7 +763,7 @@ function Dashboard() {
                   <h3 className="caps text-[10.5px] text-muted">Simulation · replay on GLD H1</h3>
                   {sim && sim.available ? (
                     <div className="mt-3 grid grid-cols-[80px_repeat(5,1fr)] gap-x-3 gap-y-2 font-mono text-[13px]">
-                      <span className="caps text-[10px] text-muted">Strat</span>
+                      <span className="caps text-[10px] text-muted">Strat.</span>
                       <span className="caps text-right text-[10px] text-muted">Trades</span>
                       <span className="caps text-right text-[10px] text-muted">Win</span>
                       <span className="caps text-right text-[10px] text-muted">PF</span>
