@@ -587,10 +587,6 @@ function Dashboard() {
               <Activity className="size-[25px] translate-y-px" strokeWidth={1.6} aria-hidden="true" />
               GOLD-USD IBKR Bot
             </h1>
-            <p className="caps tnum text-[11px] text-muted sm:text-[12px]">
-              GLD <span aria-hidden="true" className="text-faint">/</span> U3314869{' '}
-              <span aria-hidden="true" className="text-faint">/</span> 127.0.0.1
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <MarketClock variant="inline" />
@@ -630,9 +626,6 @@ function Dashboard() {
             BID: <span className="text-fg">{gldBid}</span> / ASK: <span className="text-fg">{gldAsk}</span>{' '}
             <span className="text-faint">·</span> SPREAD: <span className="text-fg">{gldSpread}</span>
           </span>
-          <span className="ml-auto hidden sm:inline">
-            State: <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
-          </span>
         </section>
 
         <main id="main" className="pb-16">
@@ -660,7 +653,7 @@ function Dashboard() {
               Start Dry-Run
             </Pill>
             <Pill
-              variant="ghost"
+              variant={status?.running && busy === null ? 'danger' : 'ghost'}
               icon={<Square strokeWidth={1.75} />}
               disabled={busy !== null || !(status?.running ?? false)}
               loading={busy === 'stop'}
