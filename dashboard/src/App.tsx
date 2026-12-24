@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { Activity, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
 
 import { DataTable, type Column } from './components/DataTable'
 import { Kpi } from './components/Kpi'
@@ -46,6 +46,25 @@ const tickPct = (n: number) => {
 const pctStr = (v: number | null | undefined) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
+const timeOnly = (iso: string | null | undefined) => {
+  const c = clock(iso)
+  return c === '—' ? c : c.slice(11, 19)
+}
+/** HH:MM:SS in Israel time, no date. */
+const israelTime = (iso: string | null | undefined) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Jerusalem',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+}
+/** ET calendar day for audit pagination (timestamp_et is already ET). */
+const auditDayOf = (r: Record<string, string>) => (r.timestamp_et || r.bar_time_et || '').slice(0, 10)
 /** HH:MM in the browser's local timezone (e.g. 21:40 IST), for the alive check. */
 const localHM = (iso: string | null | undefined) => {
   if (!iso) return '—'
@@ -141,6 +160,7 @@ function Dashboard() {
   const [flattenConfirm, setFlattenConfirm] = useState('')
   const [flattenResult, setFlattenResult] = useState<FlattenResult | null>(null)
   const [logTab, setLogTab] = useState<LogTab>('Fills')
+  const [auditDay, setAuditDay] = useState<string | null>(null)
   const [chartView, setChartView] = useState<ChartView>('Simulation')
   const firstLoad = useRef(true)
 
@@ -425,13 +445,18 @@ function Dashboard() {
   const auditColumns: Column<Record<string, string>>[] = [
     {
       key: 'timestamp_et',
-      label: 'Time (ET)',
-      width: '190px',
+      label: 'Time (IL)',
+      width: '110px',
       sort: (r) => r.timestamp_et ?? '',
-      cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span>,
+      cell: (r) => <span className="text-[12.5px]">{israelTime(r.timestamp_et)}</span>,
     },
-    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
-    { key: 'bar_time_et', label: 'Bar (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.bar_time_et)}</span> },
+    {
+      key: 'bar_time_et',
+      label: 'Bar (ET)',
+      width: '110px',
+      sort: (r) => r.bar_time_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{timeOnly(r.bar_time_et)}</span>,
+    },
     { key: 'close', label: 'Close', align: 'right', width: '80px', cell: (r) => px(r.close) },
     { key: 'bid', label: 'Bid', align: 'right', width: '80px', cell: (r) => px(r.bid) },
     { key: 'ask', label: 'Ask', align: 'right', width: '80px', cell: (r) => px(r.ask) },
@@ -440,7 +465,19 @@ function Dashboard() {
     { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
     { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
     { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{orderText(r.hypothetical_order)}</span> },
+    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
   ]
+
+  const auditDays = useMemo(
+    () => Array.from(new Set((logs?.audit ?? []).map(auditDayOf).filter(Boolean))).sort().reverse(),
+    [logs?.audit],
+  )
+  const selectedAuditDay = auditDay && auditDays.includes(auditDay) ? auditDay : (auditDays[0] ?? '')
+  const selectedAuditIndex = auditDays.indexOf(selectedAuditDay)
+  const auditDayRows = useMemo(
+    () => (logs?.audit ?? []).filter((r) => auditDayOf(r) === selectedAuditDay),
+    [logs?.audit, selectedAuditDay],
+  )
 
   const latestAudit = status?.latest_audit
   const gldBid = px(latestAudit?.bid)
@@ -790,16 +827,41 @@ function Dashboard() {
                   />
                 )}
                 {logTab === 'Audit' && (
-                  <DataTable
-                    label="Audit log, last 50 rows"
-                    columns={auditColumns}
-                    rows={logs?.audit ?? []}
-                    defaultSort={{ key: 'timestamp_et', dir: -1 }}
-                    rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
-                    minWidth={1180}
-                    enterDelay={0}
-                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No audit rows yet.</p>}
-                  />
+                  <>
+                    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-muted">
+                      <button
+                        type="button"
+                        disabled={selectedAuditIndex <= 0}
+                        onClick={() => setAuditDay(auditDays[selectedAuditIndex - 1] ?? selectedAuditDay)}
+                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <ChevronLeft className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        Newer
+                      </button>
+                      <span>
+                        ET DAY: {selectedAuditDay || '—'} · ROWS: {auditDayRows.length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={selectedAuditIndex < 0 || selectedAuditIndex >= auditDays.length - 1}
+                        onClick={() => setAuditDay(auditDays[selectedAuditIndex + 1] ?? selectedAuditDay)}
+                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Older
+                        <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <DataTable
+                      label="Audit log, selected ET day"
+                      columns={auditColumns}
+                      rows={auditDayRows}
+                      defaultSort={{ key: 'timestamp_et', dir: -1 }}
+                      rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
+                      minWidth={1180}
+                      enterDelay={0}
+                      empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No audit rows yet.</p>}
+                    />
+                  </>
                 )}
                 {logTab === 'Daemon log' && (
                   <pre className="scroll-thin max-h-[380px] overflow-auto rounded-[3px] border border-line-soft bg-bg/60 p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-muted">
