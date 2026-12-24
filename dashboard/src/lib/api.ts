@@ -5,9 +5,11 @@ export type Position = {
   side_int: number
   qty: number
   entry_price: number | null
+  avg_cost: number | null
   sl_price: number | null
   tp_price: number | null
   opened_at: string | null
+  unrealized_pnl: number | null
   target_net: number
 }
 
@@ -69,6 +71,7 @@ export type Analytics = {
   generated_at: string
   live: {
     fill_count: number
+    closed_trades: number
     realized_pnl: number
     unrealized_pnl: number
     net_pnl: number

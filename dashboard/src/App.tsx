@@ -420,7 +420,14 @@ function Dashboard() {
     { key: 'name', label: 'Strategy', width: '80px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
     { key: 'side', label: 'Side', width: '100px', cell: (r) => <PositionCell p={r} /> },
     { key: 'qty', label: 'Qty.', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
-    { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => usdPx(r.entry_price) },
+    {
+      key: 'avg_cost',
+      label: 'Avg cost',
+      title: 'Includes entry commission, matches IBKR Avg Px',
+      align: 'right',
+      width: '1fr',
+      cell: (r) => usdPx(r.avg_cost ?? r.entry_price),
+    },
     { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => usdPx(r.sl_price) },
     { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => usdPx(r.tp_price) },
     {
@@ -429,8 +436,11 @@ function Dashboard() {
       align: 'right',
       width: 'minmax(128px,1fr)',
       cell: (r) => {
-        if (!r.qty || !r.side_int || r.entry_price === null || markPrice === null) return '—'
-        const pnl = (markPrice - r.entry_price) * r.qty * r.side_int
+        let pnl = r.unrealized_pnl
+        if (pnl === null || pnl === undefined) {
+          if (!r.qty || !r.side_int || r.entry_price === null || markPrice === null) return '—'
+          pnl = (markPrice - r.entry_price) * r.qty * r.side_int
+        }
         return <span className={cx(pnl < 0 && 'text-risk')}>{signedUsd(pnl)}</span>
       },
     },
@@ -464,20 +474,35 @@ function Dashboard() {
         return r.delta && Number.isFinite(n) ? Math.abs(Math.round(n)) : '—'
       },
     },
-    { key: 'fill_price', label: 'Fill price', align: 'right', width: 'minmax(130px,1fr)', cell: (r) => usdPx(r.fill_price) },
+    {
+      key: 'signal_bar_close',
+      label: 'Signal Px',
+      align: 'right',
+      width: 'minmax(100px,0.9fr)',
+      cell: (r) => usdPx(r.signal_bar_close),
+    },
+    {
+      key: 'limit_price',
+      label: 'Limit Px',
+      align: 'right',
+      width: 'minmax(100px,0.9fr)',
+      cell: (r) => usdPx(r.limit_price),
+    },
     {
       key: 'slippage_vs_close',
       label: 'Slip',
+      title: 'Slip vs Signal Px (trader view: + improvement, − adverse)',
       align: 'right',
-      width: 'minmax(90px,0.85fr)',
+      width: 'minmax(84px,0.75fr)',
       cell: (r) => {
         const s = traderSlip(r.slippage_vs_close)
         return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
       },
     },
-    { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(80px,0.75fr)', cell: (r) => usdPx(r.commission) },
-    { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
-    { key: 'mode', label: 'Mode', width: 'minmax(80px,0.8fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
+    { key: 'fill_price', label: 'Fill Px', align: 'right', width: 'minmax(100px,0.9fr)', cell: (r) => usdPx(r.fill_price) },
+    { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(76px,0.7fr)', cell: (r) => usdPx(r.commission) },
+    { key: 'status', label: 'Status', width: 'minmax(110px,1fr)', cell: (r) => r.status || '—' },
+    { key: 'mode', label: 'Mode', width: 'minmax(70px,0.7fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -654,7 +679,7 @@ function Dashboard() {
               label="Net live P&L"
               value={kpiNet}
               format={moneyValue}
-              note={`FILLS: ${live?.fill_count ?? 0}`}
+              note={`FILLS: ${live?.fill_count ?? 0} · COMM: ${usd(live?.commissions ?? 0)}`}
               alert={kpiNet < 0}
               delay={80}
             />
@@ -663,7 +688,7 @@ function Dashboard() {
               label="Realized P&L"
               value={kpiRealized}
               format={moneyValue}
-              note={`COMM.: ${usd(live?.commissions ?? 0)}`}
+              note={`CLOSED: ${live?.closed_trades ?? 0}`}
               alert={kpiRealized < 0}
               delay={140}
             />
@@ -863,7 +888,7 @@ function Dashboard() {
                       rows={fillsDayRows}
                       defaultSort={{ key: 'timestamp_et', dir: -1 }}
                       rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
-                      minWidth={900}
+                      minWidth={1080}
                       enterDelay={0}
                       empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
                     />

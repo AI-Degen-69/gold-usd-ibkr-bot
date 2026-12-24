@@ -9,6 +9,8 @@ import { useReducedMotion } from '../lib/useReducedMotion'
 export type Column<T> = {
   key: string
   label: string
+  /** Native tooltip on the header. */
+  title?: string
   align?: 'left' | 'right'
   /** CSS grid track, e.g. "64px" or "minmax(210px,1fr)". */
   width: string
@@ -69,7 +71,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowLabel, onRowClic
             const active = sort.key === c.key
             const right = c.align === 'right'
             return (
-              <div key={c.key} role="columnheader" aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined} className={cx(right && 'text-right', c.className)}>
+              <div key={c.key} role="columnheader" title={c.title} aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined} className={cx(right && 'text-right', c.className)}>
                 {c.sort ? (
                   <button
                     type="button"

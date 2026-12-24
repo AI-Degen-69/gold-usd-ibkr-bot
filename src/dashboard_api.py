@@ -225,10 +225,12 @@ def _position_view(p: dict | None) -> dict:
     side = int(p.get("side") or 0)
     qty = int(p.get("qty") or 0)
     label = "LONG" if side > 0 else "SHORT" if side < 0 else "FLAT"
+    entry = p.get("entry_price")
     return {
         "side": label, "side_int": side, "qty": qty,
-        "entry_price": p.get("entry_price"), "sl_price": p.get("sl_price"),
-        "tp_price": p.get("tp_price"), "opened_at": p.get("opened_at"),
+        "entry_price": entry, "avg_cost": entry,
+        "sl_price": p.get("sl_price"), "tp_price": p.get("tp_price"),
+        "opened_at": p.get("opened_at"), "unrealized_pnl": None,
         "target_net": side * qty if side else 0,
     }
 
@@ -259,10 +261,17 @@ def build_status() -> dict:
     s1 = _position_view(raw.get("s1"))
     # Show the real fill average cost in Open positions when a live fill covers it.
     live = compute_live_metrics(_read_csv_rows(FILLS_CSV), audit_rows)
+    mark = _f(latest.get("close")) if latest else None
+    for v in (s0, s1):
+        if not v["qty"] or v["entry_price"] is None or mark is None:
+            continue
+        v["unrealized_pnl"] = round(v["target_net"] * (mark - v["entry_price"]), 2)
     if live["open_qty"] and live["avg_cost"] is not None:
         open_views = [v for v in (s0, s1) if v["qty"]]
         if len(open_views) == 1:
             open_views[0]["entry_price"] = live["avg_cost"]
+            open_views[0]["avg_cost"] = live["avg_cost"]
+            open_views[0]["unrealized_pnl"] = live["unrealized_pnl"]
     return {
         "running": running, "pid": pid, "mode": mode,
         "kill_switch": Path(KILL_SWITCH).exists(),
@@ -446,8 +455,9 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
 
     qty = 0.0
     avg_cost = 0.0
-    realized_gross = 0.0
+    realized_net = 0.0
     commissions = 0.0
+    closed_trades = 0
     last_price = marks[-1][1] if marks else None
     curve = []
     for _, _, kind, data, disp_ts in timeline:
@@ -458,19 +468,25 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
             amt = abs(signed)
             if amt > 0:
                 if qty == 0 or (qty > 0) == (signed > 0):
+                    # Capitalize entry commission into per-share cost basis (IBKR style).
                     new_qty = qty + signed
-                    avg_cost = ((avg_cost * abs(qty)) + price * amt) / abs(new_qty) if new_qty else 0.0
+                    basis = price + (comm / amt if signed > 0 else -comm / amt)
+                    avg_cost = ((avg_cost * abs(qty)) + basis * amt) / abs(new_qty) if new_qty else 0.0
                     qty = new_qty
                 else:
                     closing = min(amt, abs(qty))
                     direction = 1 if qty > 0 else -1
-                    realized_gross += (price - avg_cost) * closing * direction
-                    flipped = amt > abs(qty)
+                    realized_net += (price - avg_cost) * closing * direction
+                    closing_comm = comm * (closing / amt)
+                    realized_net -= closing_comm
+                    closed_trades += 1
+                    remaining = amt - closing
                     qty += signed
                     if qty == 0:
                         avg_cost = 0.0
-                    elif flipped:
-                        avg_cost = price
+                    elif remaining > 0:
+                        opening_comm = comm - closing_comm
+                        avg_cost = price + (opening_comm / remaining if signed > 0 else -opening_comm / remaining)
             commissions += comm
             last_price = price
         else:
@@ -478,8 +494,8 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
         unreal = qty * (last_price - avg_cost) if qty else 0.0
         curve.append({
             "t": disp_ts,
-            "equity": round(realized_gross - commissions + unreal, 2),
-            "realized": round(realized_gross - commissions, 2),
+            "equity": round(realized_net + unreal, 2),
+            "realized": round(realized_net, 2),
             "unrealized": round(unreal, 2),
         })
     curve = _collapse_curve(curve)
@@ -487,10 +503,10 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
         step = (len(curve) - 1) / 399
         curve = [curve[round(i * step)] for i in range(400)]
 
-    realized_net = realized_gross - commissions
     unrealized = qty * (last_price - avg_cost) if (qty and last_price is not None) else 0.0
     return {
         "fill_count": len(executed),
+        "closed_trades": closed_trades,
         "realized_pnl": round(realized_net, 2),
         "unrealized_pnl": round(unrealized, 2),
         "net_pnl": round(realized_net + unrealized, 2),
