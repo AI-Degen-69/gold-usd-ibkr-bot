@@ -40,6 +40,7 @@ MAX_SHARES_PER_STRATEGY = 5
 MAX_TOTAL_NET_SHARES = 10
 CASH_BUFFER_USD = 5000.0  # USD cash must stay >= this after any BUY (no margin debt)
 MAX_SPREAD_USD = 0.45  # hard entry gate in live/what-if modes
+SL_POLL_SEC = 30  # intrabar SL/TP quote check cadence while a position is open
 MARKETABLE_OFFSET = 0.05  # $ beyond bid/ask for marketable limit orders
 ORDER_REF = "xau-ibkr-bot"
 KILL_SWITCH_PATH = "KILL_SWITCH"  # repo-root file; existence blocks new entries
