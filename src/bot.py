@@ -13,6 +13,7 @@ order attempt in logs/fills.csv.
 import argparse
 import copy
 import csv
+import math
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from src import config
 from src.execution import check_pretrade_guards, execute_delta, reconcile_positions
-from src.ibkr import connect_ib, fetch_gld_h1, gld_contract, get_quote
+from src.ibkr import PositionStream, connect_ib, fetch_gld_h1, gld_contract, get_quote
 from src.replay import evaluate_bar_exit, shares_for_risk
 from src.state import BotState, compute_net_delta, entry_allowed, is_friday_close
 from src.strategies import evaluate_s0, evaluate_s1
@@ -80,6 +81,18 @@ def _fmt(v):
     return "" if v is None else v
 
 
+def _fill_status(v) -> str:
+    """Normalize legacy boolean/truthy status values to Filled/Failed strings."""
+    if isinstance(v, bool):
+        return "Filled" if v else "Failed"
+    s = "" if v is None else str(v)
+    if s.strip().lower() == "true":
+        return "Filled"
+    if s.strip().lower() == "false":
+        return "Failed"
+    return s
+
+
 def _append_csv(path: Path, fields, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
@@ -88,6 +101,14 @@ def _append_csv(path: Path, fields, row: dict) -> None:
         if new:
             w.writeheader()
         w.writerow({k: row.get(k, "") for k in fields})
+
+
+def _record_fill(row: dict) -> None:
+    """Append one fill row without letting an unwritable ledger stop monitoring."""
+    try:
+        _append_csv(FILLS_PATH, FILLS_FIELDS, row)
+    except OSError as exc:
+        event_log(f"FILL_LOG_FAILED {type(exc).__name__}: {exc}")
 
 
 def _cash_usd(ib) -> float | None:
@@ -257,7 +278,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
                     "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
                     "commission": _fmt(tele.get("commission")),
                     "commission_complete": _fmt(tele.get("commission_complete")),
-                    "status": tele.get("status", ""),
+                    "status": _fill_status(tele.get("status", "")),
                     "ibkr_net_after": current_qty + signed_fill, "detail": fill_detail})
 
     net = compute_net_delta(state, current_qty)
@@ -287,7 +308,230 @@ def pd_to_et(value) -> datetime:
     return ts.astimezone(ET)
 
 
+def _live_price(v) -> float | None:
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f <= 0:
+        return None
+    return f
+
+
+def evaluate_intrabar_exit(side: int, sl_price: float, tp_price: float,
+                           bid=None, ask=None, last=None):
+    """Intrabar SL/TP trigger on a live streaming quote (SL_FIRST)."""
+    if side not in (1, -1):
+        return None
+    sl = _live_price(sl_price)
+    tp = _live_price(tp_price)
+    if sl is None or tp is None:
+        return None
+    price = _live_price(bid if side > 0 else ask)
+    if price is None:
+        price = _live_price(last)
+    if price is None:
+        return None
+    if side > 0:
+        hit_sl, hit_tp = price <= sl, price >= tp
+    else:
+        hit_sl, hit_tp = price >= sl, price <= tp
+    if hit_sl:
+        return price, "INTRABAR_SL"
+    if hit_tp:
+        return price, "INTRABAR_TP"
+    return None
+
+
+def _has_open_position(state: BotState) -> bool:
+    return state is not None and not (state.s0.is_flat and state.s1.is_flat)
+
+
+def _sync_state_from_disk(state: BotState, state_path: Path | None) -> None:
+    """Adopt persisted state changed by an external tool (e.g. operator flatten)."""
+    if state_path is None or not Path(state_path).exists():
+        return
+    persisted = BotState.load(state_path)
+    if persisted.to_dict() == state.to_dict():
+        return
+    state.s0 = persisted.s0
+    state.s1 = persisted.s1
+    state.last_processed_bar_time = persisted.last_processed_bar_time
+    event_log("STATE_DISK_SYNC adopted externally changed persisted state")
+
+
+def _has_open_gld_order(ib) -> bool:
+    open_orders = getattr(ib, "openOrders", None)
+    if not callable(open_orders):
+        return False
+    try:
+        return any(getattr(getattr(o, "contract", None), "symbol", config.SYMBOL)
+                   == config.SYMBOL for o in open_orders())
+    except Exception:
+        return False
+
+
+def _reduced_saved_positions(saved: dict, delta: float, filled: float) -> dict:
+    """Triggered positions reduced by shares already filled by a partial exit."""
+    restored = {name: copy.deepcopy(pos) for name, pos in saved.items()}
+    remaining = float(filled)
+    if remaining <= 0:
+        return restored
+    reduce_side = 1 if delta < 0 else -1  # sell reduces longs; buy reduces shorts
+    for want_side in (reduce_side, -reduce_side):
+        for pos in restored.values():
+            if remaining <= 1e-9:
+                break
+            if pos.side == want_side and pos.qty > 0:
+                take = min(float(pos.qty), remaining)
+                pos.qty = int(pos.qty - take)
+                remaining -= take
+                if pos.qty <= 0:
+                    pos.clear()
+    return restored
+
+
+def handle_intrabar_exits(ib, contract, state: BotState, quote: dict, *,
+                          mode: str = "dry-run", state_path: Path | None = None,
+                          max_spread: float = config.MAX_SPREAD_USD,
+                          now_et: datetime | None = None,
+                          halt_all: bool = False,
+                          kill_path: Path = KILL_SWITCH_PATH,
+                          wait_sec: int = 30) -> list[str]:
+    """Check both virtual strategies against one live stream quote.
+
+    Clears only triggered strategies, executes the resulting net delta, and
+    keeps partial fills accounted when an order only partly fills.
+    """
+    if quote is None or quote.get("is_delayed"):
+        return []
+    now_et = now_et or datetime.now(ET)
+    if state_path is None:
+        state_path = Path(config.STATE_LIVE_PATH if mode == "live" else config.STATE_DRY_PATH)
+    _sync_state_from_disk(state, state_path)
+    triggered = []
+    for name in ("S0", "S1"):
+        pos = getattr(state, name.lower())
+        if pos.is_flat:
+            continue
+        snap = copy.deepcopy(pos)
+        hit = evaluate_intrabar_exit(snap.side, snap.sl_price, snap.tp_price,
+                                     bid=quote.get("bid"), ask=quote.get("ask"),
+                                     last=quote.get("last"))
+        if hit:
+            triggered.append((name, snap, hit[0], hit[1]))
+    if not triggered:
+        return []
+    if halt_all and kill_switch_active(kill_path):
+        event_log(f"INTRABAR_BLOCKED halt_all kill_switch active "
+                  f"triggered={','.join(t[0] for t in triggered)}; will retry")
+        return []
+    if mode == "live" and _has_open_gld_order(ib):
+        event_log(f"INTRABAR_BLOCKED unresolved open GLD order "
+                  f"triggered={','.join(t[0] for t in triggered)}; will retry")
+        return []
+
+    bid, ask = quote.get("bid"), quote.get("ask")
+    spread = quote.get("spread")
+    if spread is None and bid is not None and ask is not None:
+        spread = ask - bid
+    if spread is None or spread > max_spread:
+        event_log(f"INTRABAR_BLOCKED spread={spread} (cap {max_spread}) "
+                  f"triggered={','.join(t[0] for t in triggered)}; will retry")
+        return []
+
+    saved = {name: copy.deepcopy(getattr(state, name.lower()))
+             for name, _, _, _ in triggered}
+    for name, _, _, _ in triggered:
+        getattr(state, name.lower()).clear()
+    ref = quote.get("last") or bid or ask
+    tele = {}
+    filled = 0.0
+    partial = False
+    try:
+        target = state.s0.signed_qty + state.s1.signed_qty
+        current_qty = _ibkr_gld_qty(ib)
+        delta = target - current_qty
+        action = "BUY" if delta > 0 else ("SELL" if delta < 0 else None)
+        guards = check_pretrade_guards(
+            symbol=contract.symbol, account=config.ACCOUNT_ID, target_net=target,
+            is_entry=False, action=action, bid=bid, ask=ask, spread=spread,
+            is_delayed=bool(quote.get("is_delayed")),
+            source_tier=quote.get("source_tier"), max_spread=max_spread)
+        if not guards.ok:
+            raise RuntimeError("; ".join(guards.reasons))
+        if delta != 0 and mode != "dry-run":
+            tele = execute_delta(
+                ib, contract, delta, quote, account=config.ACCOUNT_ID,
+                mode=("what_if" if mode == "what-if" else "live"),
+                signal_bar_close=ref, wait_sec=max(1, int(wait_sec)))
+            if mode == "live":
+                filled = float(tele.get("filled_qty") or 0)
+                partial = filled + 1e-9 < abs(delta)
+            elif mode == "what-if":
+                if tele.get("status") in (None, "", "Inactive", "Cancelled"):
+                    raise RuntimeError(f"what-if rejected status={tele.get('status')}")
+        if partial:
+            for name, pos in _reduced_saved_positions(saved, delta, filled).items():
+                setattr(state, name.lower(), pos)
+        state.save(state_path)
+    except Exception as exc:
+        for name, orig in saved.items():
+            setattr(state, name.lower(), orig)
+        event_log(f"INTRABAR_EXIT_FAILED {'/'.join(t[0] for t in triggered)} "
+                  f"{type(exc).__name__}: {exc}; state restored, will retry")
+        return []
+
+    events = []
+    for name, snap, price, reason in triggered:
+        msg = (f"{name.lower()} {reason} at {price} qty={snap.qty} "
+               f"side={snap.side} sl={snap.sl_price} tp={snap.tp_price}")
+        events.append(msg)
+    if partial:
+        signed_fill = filled if delta > 0 else -filled
+        msg = (f"{'/'.join(t[0] for t in triggered)} partial exit filled="
+               f"{filled:g}/{abs(delta):g} status={tele.get('status')}; "
+               "remaining position retained")
+        event_log(msg)
+        _record_fill({
+            "timestamp_et": now_et.isoformat(), "mode": mode,
+            "strategy_events": "; ".join(events + [msg]),
+            "signal_bar_close": _fmt(ref), "bid": _fmt(bid), "ask": _fmt(ask),
+            "spread": _fmt(spread), "is_delayed": bool(quote.get("is_delayed")),
+            "delta": delta, "limit_price": _fmt(tele.get("limit_price")),
+            "fill_price": _fmt(tele.get("avg_fill_price")),
+            "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
+            "commission": _fmt(tele.get("commission")),
+            "commission_complete": _fmt(tele.get("commission_complete")),
+            "status": _fill_status(tele.get("status", "")),
+            "ibkr_net_after": current_qty + signed_fill,
+            "detail": f"intrabar partial exit delta={delta} filled={filled:g} "
+                      f"target={target}"})
+        return []
+
+    for msg in events:
+        event_log(msg)
+    filled_net = delta if (mode == "live" and delta != 0) else 0
+    status = tele.get("status") if tele else ("NO_DELTA" if delta == 0 else "DRY_RUN_SIMULATED")
+    _record_fill({
+        "timestamp_et": now_et.isoformat(), "mode": mode,
+        "strategy_events": "; ".join(events),
+        "signal_bar_close": _fmt(ref), "bid": _fmt(bid), "ask": _fmt(ask),
+        "spread": _fmt(spread), "is_delayed": bool(quote.get("is_delayed")),
+        "delta": delta, "limit_price": _fmt(tele.get("limit_price")),
+        "fill_price": _fmt(tele.get("avg_fill_price")),
+        "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
+        "commission": _fmt(tele.get("commission")),
+        "commission_complete": _fmt(tele.get("commission_complete")),
+        "status": _fill_status(status), "ibkr_net_after": current_qty + filled_net,
+        "detail": f"intrabar exit delta={delta} target={target}"})
+    return events
+
+
 MIN_WAKE_FLOOR_SEC = 5
+INTRABAR_EXEC_RESERVE_SEC = 8  # cancel ack (2s) + commission wait (up to 5s) + margin
 
 
 def next_wake(now_et: datetime, delay_offset_sec: int) -> datetime:
@@ -330,7 +574,8 @@ def next_liveness_checkpoints(now_et: datetime, wake_time: datetime) -> list[dat
     return out
 
 
-def liveness_checkpoint(ib, mode: str, wake_time: datetime, readonly: bool = True):
+def liveness_checkpoint(ib, mode: str, wake_time: datetime, readonly: bool = True,
+                         stream: PositionStream | None = None):
     """Verify TWS liveness only. Never signals, audit rows, or orders.
 
     Returns (ib, contract_or_None); contract is set only after a reconnect.
@@ -338,6 +583,8 @@ def liveness_checkpoint(ib, mode: str, wake_time: datetime, readonly: bool = Tru
     connected = bool(ib.isConnected()) if ib is not None else False
     contract = None
     if ib is not None and not connected:
+        if stream is not None:  # cancel stream before tearing down/reconnecting
+            stream.cancel()
         try:
             ib.disconnect()
         except Exception:
@@ -366,9 +613,16 @@ def liveness_checkpoint(ib, mode: str, wake_time: datetime, readonly: bool = Tru
 
 
 def sleep_until_next_cycle(offset_sec: int, ib=None, mode: str = "dry-run",
-                           readonly: bool = True):
+                           readonly: bool = True, state: BotState | None = None,
+                           contract=None, state_path: Path | None = None,
+                           sl_poll_sec: int = config.SL_POLL_SEC,
+                           max_spread: float = config.MAX_SPREAD_USD,
+                           halt_all: bool = False,
+                           kill_path: Path = KILL_SWITCH_PATH):
     """Sleep to the anchored wake in chunks, running liveness checks en route.
 
+    While any strategy position is open, also polls one persistent streaming
+    ticker every sl_poll_sec for intrabar SL/TP exits. The H1 wake never shifts.
     Returns (ib, contract_or_None); contract is set only if a checkpoint
     reconnected, so the caller can swap in the fresh connection.
     """
@@ -377,19 +631,89 @@ def sleep_until_next_cycle(offset_sec: int, ib=None, mode: str = "dry-run",
     wait = (wake - now).total_seconds()
     if wait > 0:
         print(f"Sleeping {wait:.0f}s until next H1 cycle at {wake.isoformat()}...", flush=True)
-    contract = None
-    for cp in next_liveness_checkpoints(now, wake):
-        chunk = (cp - datetime.now(ET)).total_seconds()
-        if chunk > 0:
-            _sleep(chunk, ib)
-        if ib is not None:
-            ib, new_contract = liveness_checkpoint(ib, mode, wake, readonly)
-            if new_contract is not None:
-                contract = new_contract
-    remaining = (wake - datetime.now(ET)).total_seconds()
-    if remaining > 0:
-        _sleep(remaining, ib)
-    return ib, contract
+    new_contract = None
+    poll_sec = max(1, int(sl_poll_sec))
+    stream = None
+    if ib is not None and contract is not None and state is not None:
+        stream = PositionStream(ib, contract)
+    next_poll = None
+    try:
+        while True:
+            now = datetime.now(ET)
+            if now >= wake:
+                break
+            if state is not None:
+                _sync_state_from_disk(state, state_path)
+            open_pos = _has_open_position(state)
+            connected = True
+            if ib is not None and callable(getattr(ib, "isConnected", None)):
+                connected = bool(ib.isConnected())
+            if stream is not None:
+                if open_pos and connected:
+                    stream.sync(True, now_et=now)
+                else:
+                    stream.cancel()
+                if not open_pos:
+                    next_poll = None
+                elif next_poll is None:
+                    next_poll = now + timedelta(seconds=poll_sec)
+            events = [("wake", wake)]
+            cps = next_liveness_checkpoints(now, wake)
+            if cps:
+                events.append(("liveness", cps[0]))
+            if open_pos and next_poll is not None and next_poll < wake:
+                events.append(("poll", next_poll))
+            kind, target = min(events, key=lambda e: (e[1], 0 if e[0] == "liveness" else 1))
+            chunk = (target - datetime.now(ET)).total_seconds()
+            if chunk > 0:
+                _sleep(chunk, ib)
+            now = datetime.now(ET)
+            if now < target:
+                continue
+            if kind == "wake":
+                break
+            if kind == "liveness":
+                if ib is not None and stream is not None and not ib.isConnected():
+                    stream.cancel()
+                old_ib = ib
+                if ib is not None:
+                    ib, reconn_contract = liveness_checkpoint(
+                        ib, mode, wake, readonly, stream=stream)
+                    if reconn_contract is not None:
+                        new_contract = reconn_contract
+                        contract = reconn_contract
+                    if reconn_contract is not None or ib is not old_ib:
+                        if stream is not None:
+                            stream.cancel()
+                        stream = (PositionStream(ib, contract)
+                                  if ib is not None and contract is not None
+                                  and state is not None else None)
+            else:  # intrabar SL/TP poll
+                step = timedelta(seconds=poll_sec)
+                while next_poll is not None and next_poll <= now:
+                    next_poll += step
+                open_pos = _has_open_position(state)
+                if stream is not None and open_pos:
+                    stream.sync(True, now_et=now)
+                    q = stream.quote()
+                    if q is not None:
+                        remaining = (wake - datetime.now(ET)).total_seconds()
+                        if remaining >= INTRABAR_EXEC_RESERVE_SEC + 1:
+                            handle_intrabar_exits(
+                                ib, contract, state, q, mode=mode,
+                                state_path=state_path, max_spread=max_spread,
+                                now_et=now, halt_all=halt_all, kill_path=kill_path,
+                                wait_sec=min(30, int(remaining) - INTRABAR_EXEC_RESERVE_SEC))
+                    if not _has_open_position(state):
+                        stream.cancel()
+                        next_poll = None
+                elif stream is not None:
+                    stream.cancel()
+                    next_poll = None
+    finally:
+        if stream is not None:
+            stream.cancel()
+    return ib, new_contract
 
 
 def _sleep(seconds: float, ib=None) -> None:
@@ -418,6 +742,8 @@ def main(argv=None) -> int:
     ap.add_argument("--risk-usd", type=float, default=config.RISK_USD_PER_TRADE)
     ap.add_argument("--max-shares-per-strat", type=int, default=config.MAX_SHARES_PER_STRATEGY)
     ap.add_argument("--max-spread", type=float, default=config.MAX_SPREAD_USD)
+    ap.add_argument("--sl-poll-sec", type=int, default=config.SL_POLL_SEC,
+                    help="intrabar SL/TP quote poll cadence in seconds while a position is open")
     ap.add_argument("--halt-all", action="store_true",
                     help="with KILL_SWITCH present, also block exits/flatten (default: exits allowed)")
     args = ap.parse_args(argv)
@@ -489,7 +815,10 @@ def main(argv=None) -> int:
             if args.once:
                 break
             ib, new_contract = sleep_until_next_cycle(
-                args.delay_offset_sec, ib=ib, mode=args.mode, readonly=readonly)
+                args.delay_offset_sec, ib=ib, mode=args.mode, readonly=readonly,
+                state=state, contract=contract, state_path=state_path,
+                sl_poll_sec=args.sl_poll_sec, max_spread=args.max_spread,
+                halt_all=args.halt_all, kill_path=KILL_SWITCH_PATH)
             if new_contract is not None:  # a liveness checkpoint reconnected
                 ib.errorEvent += _on_error
                 contract = new_contract

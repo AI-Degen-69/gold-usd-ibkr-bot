@@ -106,15 +106,31 @@ def _f(value) -> float | None:
     return None if math.isnan(f) or math.isinf(f) else f
 
 
+def normalize_fill_status(value) -> str:
+    """Map legacy boolean True/False fill status values to Filled/Failed."""
+    if isinstance(value, bool):
+        return "Filled" if value else "Failed"
+    s = "" if value is None else str(value)
+    if s.strip().lower() == "true":
+        return "Filled"
+    if s.strip().lower() == "false":
+        return "Failed"
+    return s
+
+
 def _read_csv_rows(path: Path) -> list[dict]:
     p = Path(path)
     if not p.exists():
         return []
     try:
         with p.open(newline="", encoding="utf-8", errors="replace") as f:
-            return [dict(r) for r in csv.DictReader(f)]
+            rows = [dict(r) for r in csv.DictReader(f)]
     except OSError:
         return []
+    for r in rows:
+        if "status" in r:
+            r["status"] = normalize_fill_status(r.get("status"))
+    return rows
 
 
 AUDIT_FIELDS = (
@@ -448,7 +464,7 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict],
             "slippage_vs_close": _f(r.get("slippage_vs_close")),
             "commission": raw_comm or 0.0,
             "commission_complete": row_known,
-            "status": r.get("status", ""), "strategy_events": r.get("strategy_events", ""),
+            "status": normalize_fill_status(r.get("status", "")), "strategy_events": r.get("strategy_events", ""),
             "detail": r.get("detail", ""),
         })
     executed.sort(key=lambda r: _sort_key(r["timestamp_et"]))

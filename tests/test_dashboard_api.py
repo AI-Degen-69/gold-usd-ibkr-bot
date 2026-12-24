@@ -830,3 +830,15 @@ def test_fills_csv_limit_price_backward_compat(env):
     assert rows[0]["limit_price"] == ""
     assert api._f(rows[0]["limit_price"]) is None
 
+
+def test_fills_legacy_boolean_status_normalized(env):
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-24T02:00:10-05:00,live,s1 exit,334.62,334.58,334.68,0.1,False,5.0,"
+        "334.73,334.59,-0.03,1.3,True,Filled,0.0,legacy bool\n"
+        "2026-12-24T02:00:11-05:00,live,s1 exit,334.62,334.58,334.68,0.1,False,5.0,"
+        "334.73,334.59,-0.03,1.3,False,Failed,0.0,legacy false\n")
+    rows = env.client.get("/api/logs").json()["fills"]
+    assert [r["status"] for r in rows] == ["Filled", "Failed"]
+    assert api.normalize_fill_status("True") == "Filled"
+    assert api.normalize_fill_status(False) == "Failed"

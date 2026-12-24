@@ -274,3 +274,93 @@ body {
     transition-delay: 0ms !important;
   }
 }
+
+/*
+  US market clock in the right gutter outside the max-w-[1304px] container.
+  Breakpoint: 1304 + 2 * (24px gap + 156px widget + 24px edge) = 1712px.
+*/
+.market-clock {
+  --mc-main: 30px;
+  --mc-sec: 16px;
+  --mc-icon: 22px;
+  position: relative;
+  background: var(--panel);
+  border: 1px solid color-mix(in oklab, var(--mc-accent) 32%, var(--line));
+  border-radius: var(--radius-panel);
+  box-shadow:
+    0 0 36px -12px color-mix(in oklab, var(--mc-accent) 55%, transparent),
+    var(--shadow-soft);
+  color: var(--fg);
+}
+.market-clock .mc-icon {
+  width: var(--mc-icon);
+  height: var(--mc-icon);
+  flex: none;
+}
+.market-clock .mc-main {
+  font-size: var(--mc-main);
+}
+.market-clock .mc-sec {
+  font-size: var(--mc-sec);
+  color: var(--muted);
+}
+.market-clock-gutter {
+  position: fixed;
+  top: 132px;
+  left: calc(50% + 676px);
+  z-index: 40;
+  width: 156px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 12px 12px;
+}
+.market-clock-inline {
+  --mc-main: 17px;
+  --mc-sec: 11px;
+  --mc-icon: 16px;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+}
+.market-clock-tip {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 1;
+  width: max-content;
+  max-width: 240px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--raised);
+  box-shadow: var(--shadow-soft);
+  color: var(--fg);
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility var(--dur-fast);
+  pointer-events: none;
+}
+.market-clock:hover .market-clock-tip,
+.market-clock:focus-visible .market-clock-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+@media (max-width: 1711.98px) {
+  .market-clock-gutter {
+    display: none;
+  }
+  .market-clock-inline {
+    display: inline-flex;
+  }
+}

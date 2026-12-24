@@ -7,7 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:clock": "node --test tests/marketClock.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.60.0",

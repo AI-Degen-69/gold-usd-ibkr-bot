@@ -23,7 +23,7 @@ export function Panel({ title, meta, actions, id, className, children }: PanelPr
           {title}
         </h2>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          {meta && <span className="caps tnum text-[10.5px] text-muted">{meta}</span>}
+          {meta && <span className="caps tnum text-[12px] text-muted">{meta}</span>}
           {actions}
         </div>
       </div>

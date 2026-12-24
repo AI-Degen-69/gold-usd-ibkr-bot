@@ -5,7 +5,9 @@ Error 2188 (historical data delayed 900s) is expected while no real-time API
 subscription is active; bars still arrive, just lagging 15 minutes.
 """
 
-from datetime import datetime, timedelta, timezone
+import math
+import time
+from datetime import datetime, time as dt_time, timedelta, timezone
 
 import pandas as pd
 from ib_async import IB, Stock, util
@@ -17,6 +19,7 @@ def connect_ib(readonly: bool = True, client_id: int | None = None) -> IB:
     """Connect to TWS. Default clientId is config.CLIENT_ID (50, the live bot).
     On-demand tools (dashboard preflight/flatten) pass client_id=51."""
     ib = IB()
+    ib.RequestTimeout = 10.0  # bound qualifyContracts; default 0 waits forever
     ib.connect(config.TWS_HOST, config.TWS_PORT,
                clientId=config.CLIENT_ID if client_id is None else client_id,
                readonly=readonly, timeout=10)
@@ -37,6 +40,146 @@ def _num(v):
     except (TypeError, ValueError):
         return None
     return None if pd.isna(f) else f
+
+
+RTH_START = dt_time(9, 30)
+RTH_END = dt_time(16, 0)
+SMART_FALLBACK_SEC = 3.0
+MAX_TICK_AGE_SEC = 120.0
+
+
+def _price(v):
+    f = _num(v)
+    return f if f is not None and f > 0 and math.isfinite(f) else None
+
+
+def stream_exchange(now_et: datetime) -> str:
+    """SMART during RTH (09:30-16:00 ET), ARCA otherwise."""
+    if now_et.tzinfo is None:
+        now_et = now_et.replace(tzinfo=config.ET)
+    t = now_et.astimezone(config.ET).time()
+    return "SMART" if RTH_START <= t < RTH_END else "ARCA"
+
+
+class PositionStream:
+    """Single persistent streaming ticker for intrabar SL/TP monitoring.
+
+    Subscribes only while a strategy position is open and never calls
+    reqHistoricalData. Falls back from SMART to ARCA after 3s without a
+    valid bid/ask during RTH.
+    """
+
+    def __init__(self, ib, contract, clock=time.monotonic):
+        self.ib = ib
+        self.contract = contract
+        self.ticker = None
+        self.exchange = None
+        self._sub_contract = None
+        self._sub_at = None
+        self._fallback = False
+        self._clock = clock
+
+    @property
+    def active(self) -> bool:
+        return self.ticker is not None
+
+    def _arca_contract(self):
+        arca = Stock(config.SYMBOL, "ARCA", config.CURRENCY)
+        try:
+            qualified = self.ib.qualifyContracts(arca)
+            if (qualified and all(q is not None for q in qualified)
+                    and getattr(arca, "conId", None)):
+                return arca
+        except Exception:
+            pass
+        return None
+
+    def _subscribe(self, exchange: str) -> bool:
+        self.cancel()
+        c = self.contract if exchange == "SMART" else self._arca_contract()
+        if c is None:
+            return False
+        try:
+            self.ticker = self.ib.reqMktData(c, "", snapshot=False,
+                                             regulatorySnapshot=False)
+        except Exception:
+            self.ticker = None
+            return False
+        self.exchange = exchange
+        self._sub_contract = c
+        self._sub_at = self._clock()
+        return True
+
+    def cancel(self) -> None:
+        if self._sub_contract is not None and self.ticker is not None:
+            try:
+                self.ib.cancelMktData(self._sub_contract)
+            except Exception:
+                pass
+        self.ticker = None
+        self.exchange = None
+        self._sub_contract = None
+        self._sub_at = None
+
+    def bind(self, ib, contract) -> None:
+        """Cancel the old stream and attach to a new connection/contract."""
+        self.cancel()
+        self.ib = ib
+        self.contract = contract
+        self._fallback = False
+
+    def sync(self, has_position: bool, now_et: datetime | None = None) -> None:
+        if not has_position:
+            self.cancel()
+            self._fallback = False
+            return
+        now_et = now_et or datetime.now(config.ET)
+        want = stream_exchange(now_et)
+        if want == "ARCA":
+            self._fallback = False
+            if self.ticker is None or self.exchange != "ARCA":
+                self._subscribe("ARCA")
+            return
+        if self._fallback:
+            if self.ticker is None:
+                self._subscribe("ARCA")
+            return
+        if self.ticker is None or self.exchange != "SMART":
+            self._subscribe("SMART")
+            return
+        if self._sub_at is not None and self._clock() - self._sub_at >= SMART_FALLBACK_SEC:
+            q = self.quote()
+            if not (q and _valid_pair(q.get("bid"), q.get("ask"))):
+                self._fallback = True
+                self._subscribe("ARCA")
+
+    def quote(self) -> dict | None:
+        """Current live streaming quote, or None if invalid/delayed/stale."""
+        if self.ticker is None:
+            return None
+        t = self.ticker
+        mdt = getattr(t, "marketDataType", None)
+        if mdt in (2, 3, 4) or getattr(t, "halted", False):
+            return None
+        ts = getattr(t, "time", None)
+        if isinstance(ts, datetime):
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds()
+            if age > MAX_TICK_AGE_SEC or age < -5:
+                return None
+        bid = _price(getattr(t, "bid", None))
+        ask = _price(getattr(t, "ask", None))
+        last = _price(getattr(t, "last", None))
+        if bid is not None and ask is not None and not _valid_pair(bid, ask):
+            bid = ask = None
+        if bid is None and ask is None and last is None:
+            return None
+        spread = (ask - bid) if _valid_pair(bid, ask) else None
+        return {"bid": bid, "ask": ask, "last": last, "spread": spread,
+                "is_delayed": False, "source": "live",
+                "source_tier": f"stream_{self.exchange.lower()}",
+                "market_data_type": mdt}
 
 
 def _valid_pair(bid, ask) -> bool:

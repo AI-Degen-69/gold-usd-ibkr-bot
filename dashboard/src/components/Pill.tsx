@@ -14,7 +14,7 @@ const variants: Record<PillVariant, string> = {
 }
 
 const sizes: Record<PillSize, string> = {
-  sm: 'h-[30px] max-sm:h-10 px-3 text-[10.5px] gap-1.5 [&_svg]:size-3',
+  sm: 'h-[30px] max-sm:h-10 px-3 text-[12px] gap-1.5 [&_svg]:size-3',
   md: 'h-[34px] max-sm:h-10 px-4 text-[11.5px] gap-2 [&_svg]:size-3.5',
 }
 
