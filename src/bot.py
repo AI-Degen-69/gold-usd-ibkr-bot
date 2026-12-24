@@ -81,6 +81,18 @@ def _fmt(v):
     return "" if v is None else v
 
 
+def _fill_status(v) -> str:
+    """Normalize legacy boolean/truthy status values to Filled/Failed strings."""
+    if isinstance(v, bool):
+        return "Filled" if v else "Failed"
+    s = "" if v is None else str(v)
+    if s.strip().lower() == "true":
+        return "Filled"
+    if s.strip().lower() == "false":
+        return "Failed"
+    return s
+
+
 def _append_csv(path: Path, fields, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
@@ -258,7 +270,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
                     "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
                     "commission": _fmt(tele.get("commission")),
                     "commission_complete": _fmt(tele.get("commission_complete")),
-                    "status": tele.get("status", ""),
+                    "status": _fill_status(tele.get("status", "")),
                     "ibkr_net_after": current_qty + signed_fill, "detail": fill_detail})
 
     net = compute_net_delta(state, current_qty)
@@ -423,7 +435,7 @@ def handle_intrabar_exits(ib, contract, state: BotState, quote: dict, *,
         "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
         "commission": _fmt(tele.get("commission")),
         "commission_complete": _fmt(tele.get("commission_complete")),
-        "status": status, "ibkr_net_after": current_qty + filled_net,
+        "status": _fill_status(status), "ibkr_net_after": current_qty + filled_net,
         "detail": f"intrabar exit delta={delta} target={target}"})
     return events
 

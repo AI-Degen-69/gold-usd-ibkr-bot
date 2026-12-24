@@ -87,7 +87,22 @@ const traderSlip = (v: number | string | null | undefined) => {
 const slipText = (friendly: number) =>
   `${friendly > 0 ? '+' : friendly < 0 ? '−' : ''}$${Math.abs(friendly).toFixed(2)}`
 const slipTone = (friendly: number) => (friendly > 0 ? 'text-emerald-400' : friendly < 0 ? 'text-risk' : undefined)
-const orderText = (order: string | null | undefined) => (!order || order === 'NOOP' ? '—' : order)
+const formatNoop = (value: string | null | undefined) => {
+  if (!value) return '—'
+  const cleaned = value
+    .replace(/\bnoop[\s_]*\(?\s*same[\s_]*bar\s*\)?/gi, 'Same bar')
+    .replace(/\bnoop\b/gi, '—')
+  return cleaned.trim() || '—'
+}
+const orderText = (order: string | null | undefined) => (!order ? '—' : formatNoop(order))
+const fillStatus = (status: string | null | undefined) => {
+  const s = status?.trim() ?? ''
+  if (!s) return '—'
+  const lower = s.toLowerCase()
+  if (lower === 'true') return 'Filled'
+  if (lower === 'false') return 'Failed'
+  return formatNoop(s)
+}
 
 const RETURN_BASE_USD = 10_000
 const SERIES_COLORS = {
@@ -502,7 +517,7 @@ function Dashboard() {
     },
     { key: 'fill_price', label: 'Fill Px', align: 'right', width: 'minmax(100px,0.9fr)', cell: (r) => usdPx(r.fill_price) },
     { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(76px,0.7fr)', cell: (r) => usdPx(r.commission) },
-    { key: 'status', label: 'Status', width: 'minmax(110px,1fr)', cell: (r) => r.status || '—' },
+    { key: 'status', label: 'Status', width: 'minmax(110px,1fr)', cell: (r) => fillStatus(r.status) },
     { key: 'mode', label: 'Mode', width: 'minmax(70px,0.7fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 

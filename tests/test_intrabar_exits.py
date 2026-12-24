@@ -227,3 +227,10 @@ def test_sleep_loop_polls_open_position_never_history_and_reconnects(tmp_path, m
     assert fresh.requests and fresh.requests[0] == "SMART"
     assert old.hist_requests == [] and fresh.hist_requests == []
     assert len([s for s in sleeps if s > 0]) > 50
+
+def test_fill_status_normalizes_booleans():
+    assert bot._fill_status(True) == "Filled"
+    assert bot._fill_status(False) == "Failed"
+    assert bot._fill_status("True") == "Filled"
+    assert bot._fill_status("False") == "Failed"
+    assert bot._fill_status("Cancelled") == "Cancelled"
