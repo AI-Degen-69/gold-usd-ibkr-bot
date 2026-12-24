@@ -440,14 +440,14 @@ function Dashboard() {
     {
       key: 'timestamp_et',
       label: 'Time (IL)',
-      width: '110px',
+      width: 'minmax(120px,1.15fr)',
       sort: (r) => r.timestamp_et ?? '',
       cell: (r) => <span className="text-[12.5px]">{israelTime(r.timestamp_et)}</span>,
     },
     {
       key: 'side',
       label: 'Side',
-      width: '70px',
+      width: 'minmax(70px,0.65fr)',
       cell: (r) => {
         const n = Number(r.delta)
         if (!r.delta || !Number.isFinite(n) || n === 0) return '—'
@@ -458,26 +458,26 @@ function Dashboard() {
       key: 'qty',
       label: 'Qty.',
       align: 'right',
-      width: '60px',
+      width: 'minmax(65px,0.55fr)',
       cell: (r) => {
         const n = Number(r.delta)
         return r.delta && Number.isFinite(n) ? Math.abs(Math.round(n)) : '—'
       },
     },
-    { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => usdPx(r.fill_price) },
+    { key: 'fill_price', label: 'Fill price', align: 'right', width: 'minmax(130px,1fr)', cell: (r) => usdPx(r.fill_price) },
     {
       key: 'slippage_vs_close',
       label: 'Slip',
       align: 'right',
-      width: '90px',
+      width: 'minmax(90px,0.85fr)',
       cell: (r) => {
         const s = traderSlip(r.slippage_vs_close)
         return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
       },
     },
-    { key: 'commission', label: 'Comm.', align: 'right', width: '70px', cell: (r) => usdPx(r.commission) },
-    { key: 'status', label: 'Status', width: '150px', cell: (r) => r.status || '—' },
-    { key: 'mode', label: 'Mode', width: 'minmax(90px,1fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
+    { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(80px,0.75fr)', cell: (r) => usdPx(r.commission) },
+    { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
+    { key: 'mode', label: 'Mode', width: 'minmax(80px,0.8fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -863,7 +863,7 @@ function Dashboard() {
                       rows={fillsDayRows}
                       defaultSort={{ key: 'timestamp_et', dir: -1 }}
                       rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
-                      minWidth={860}
+                      minWidth={900}
                       enterDelay={0}
                       empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
                     />
