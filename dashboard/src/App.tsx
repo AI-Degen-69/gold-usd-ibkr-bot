@@ -32,6 +32,10 @@ const px = (v: number | string | null | undefined, digits = 2) => {
   const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
   return Number.isFinite(n) ? n.toFixed(digits) : '—'
 }
+const usdPx = (v: number | string | null | undefined, digits = 2) => {
+  const s = px(v, digits)
+  return s === '—' ? s : `$${s}`
+}
 const tickUsd = (n: number) => {
   if (Math.abs(n) < 1e-9) return '$0'
   const abs = Math.abs(n)
@@ -388,9 +392,9 @@ function Dashboard() {
     { key: 'name', label: 'Strategy', width: '80px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
     { key: 'side', label: 'Side', width: '100px', cell: (r) => <PositionCell p={r} /> },
     { key: 'qty', label: 'Qty', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
-    { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => px(r.entry_price) },
-    { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => px(r.sl_price) },
-    { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => px(r.tp_price) },
+    { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => usdPx(r.entry_price) },
+    { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => usdPx(r.sl_price) },
+    { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => usdPx(r.tp_price) },
     {
       key: 'unrealized',
       label: 'Unrealized P&L',
@@ -426,7 +430,7 @@ function Dashboard() {
         return r.delta && Number.isFinite(n) ? Math.abs(Math.round(n)) : '—'
       },
     },
-    { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => px(r.fill_price) },
+    { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => usdPx(r.fill_price) },
     {
       key: 'slippage_vs_close',
       label: 'Slip',
@@ -437,7 +441,7 @@ function Dashboard() {
         return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
       },
     },
-    { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => px(r.commission) },
+    { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => usdPx(r.commission) },
     { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
     { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
   ]
@@ -457,10 +461,10 @@ function Dashboard() {
       sort: (r) => r.bar_time_et ?? '',
       cell: (r) => <span className="text-[12.5px]">{timeOnly(r.bar_time_et)}</span>,
     },
-    { key: 'close', label: 'Close', align: 'right', width: '80px', cell: (r) => px(r.close) },
-    { key: 'bid', label: 'Bid', align: 'right', width: '80px', cell: (r) => px(r.bid) },
-    { key: 'ask', label: 'Ask', align: 'right', width: '80px', cell: (r) => px(r.ask) },
-    { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => px(r.spread, 3) },
+    { key: 'close', label: 'Close', align: 'right', width: '84px', cell: (r) => usdPx(r.close) },
+    { key: 'bid', label: 'Bid', align: 'right', width: '84px', cell: (r) => usdPx(r.bid) },
+    { key: 'ask', label: 'Ask', align: 'right', width: '84px', cell: (r) => usdPx(r.ask) },
+    { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => usdPx(r.spread, 2) },
     { key: 's0_signal', label: 'S0 sig', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
     { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
     { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
@@ -480,9 +484,9 @@ function Dashboard() {
   )
 
   const latestAudit = status?.latest_audit
-  const gldBid = px(latestAudit?.bid)
-  const gldAsk = px(latestAudit?.ask)
-  const gldSpread = px(latestAudit?.spread, 3)
+  const gldBid = usdPx(latestAudit?.bid)
+  const gldAsk = usdPx(latestAudit?.ask)
+  const gldSpread = usdPx(latestAudit?.spread, 2)
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg text-fg">
@@ -626,7 +630,7 @@ function Dashboard() {
               label="Unrealized P&L"
               value={kpiUnrealized}
               format={moneyValue}
-              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${px(live.avg_cost)}` : 'FLAT'}
+              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${usdPx(live.avg_cost)}` : 'FLAT'}
               alert={kpiUnrealized < 0}
               delay={200}
             />
@@ -707,7 +711,7 @@ function Dashboard() {
                     <span className={slipTone(-live.avg_slippage)}>{slipText(-live.avg_slippage)}</span>
                   )}{' '}
                   <span className="text-faint">·</span> AVG SPREAD:{' '}
-                  {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(3)}`}{' '}
+                  {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(2)}`}{' '}
                   <span className="text-faint">·</span> IBKR COMM: {usd(live.commissions)}
                 </p>
               )}
@@ -802,15 +806,8 @@ function Dashboard() {
             <Panel
               id="activity"
               title="Activity"
-              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `${logs?.audit.length ?? 0} rows`}
+              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `Showing ${auditDayRows.length} / ${logs?.audit.length ?? 0} Rows`}
             >
-              {status?.latest_audit && (
-                <p className="caps tnum mt-3 text-[10.5px] text-muted">
-                  LAST BAR: {clock(status.latest_audit.bar_time_et)} · CLOSE: {px(status.latest_audit.close)} · S0 SIG:{' '}
-                  {status.latest_audit.s0_signal ?? '—'} · S1 SIG: {status.latest_audit.s1_signal ?? '—'} · ORDER:{' '}
-                  {orderText(status.latest_audit.hypothetical_order)}
-                </p>
-              )}
               <div className="mt-4">
                 <TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />
               </div>
@@ -838,9 +835,7 @@ function Dashboard() {
                         <ChevronLeft className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                         Newer
                       </button>
-                      <span>
-                        ET DAY: {selectedAuditDay || '—'} · ROWS: {auditDayRows.length}
-                      </span>
+                      <span>DATE: {selectedAuditDay || '—'}</span>
                       <button
                         type="button"
                         disabled={selectedAuditIndex < 0 || selectedAuditIndex >= auditDays.length - 1}
@@ -930,7 +925,7 @@ function Dashboard() {
                     <>
                       <span className="caps text-[10px] text-muted">Quote</span>
                       <span className="tnum text-muted">
-                        BID: {px(flattenPreview.quote.bid)} / ASK: {px(flattenPreview.quote.ask)}
+                        BID: {usdPx(flattenPreview.quote.bid)} / ASK: {usdPx(flattenPreview.quote.ask)}
                         {flattenPreview.quote.is_delayed ? ' · delayed' : ''}
                       </span>
                     </>
