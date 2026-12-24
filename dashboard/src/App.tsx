@@ -5,6 +5,7 @@ import { Activity, ChevronLeft, ChevronRight, OctagonAlert, Play, Square, Triang
 import { DataTable, type Column } from './components/DataTable'
 import { Kpi } from './components/Kpi'
 import { LineChart, fmtStamp, type ChartSeries } from './components/LineChart'
+import { MarketClock } from './components/MarketClock'
 import { Overlay } from './components/Overlay'
 import { Panel } from './components/Panel'
 import { Pill } from './components/Pill'
@@ -592,6 +593,7 @@ function Dashboard() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            <MarketClock variant="inline" />
             <StatusPill mode={status?.mode ?? 'stopped'} pid={status?.pid} />
             <KillSwitchBadge active={status?.kill_switch ?? false} />
           </div>
@@ -941,6 +943,8 @@ function Dashboard() {
           </footer>
         </main>
       </div>
+
+      <MarketClock variant="gutter" />
 
       {/* Preflight modal */}
       <Overlay open={preflight !== null} onClose={() => setPreflight(null)} label="Preflight result" kind="modal">
