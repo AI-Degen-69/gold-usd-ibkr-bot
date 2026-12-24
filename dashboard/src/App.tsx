@@ -56,6 +56,15 @@ const localHM = (iso: string | null | undefined) => {
 }
 const pfStr = (pack: { profit_factor: number | null; profit_factor_inf: boolean }) =>
   pack.profit_factor_inf ? '∞' : pack.profit_factor === null ? '—' : pack.profit_factor.toFixed(2)
+/** Backend slippage is adverse-signed (positive = worse); flip to trader view. */
+const traderSlip = (v: number | string | null | undefined) => {
+  const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
+  return Number.isFinite(n) ? -n : null
+}
+const slipText = (friendly: number) =>
+  `${friendly > 0 ? '+' : friendly < 0 ? '−' : ''}$${Math.abs(friendly).toFixed(3)}`
+const slipTone = (friendly: number) => (friendly > 0 ? 'text-emerald-400' : friendly < 0 ? 'text-risk' : undefined)
+const orderText = (order: string | null | undefined) => (!order || order === 'NOOP' ? '—' : order)
 
 const RETURN_BASE_USD = 10_000
 const SERIES_COLORS = {
@@ -83,7 +92,7 @@ function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }
     <span className={cx('caps tnum inline-flex h-8 items-center gap-2 rounded-full border px-3.5 text-[11px] tracking-[0.18em]', tone)}>
       <span aria-hidden="true" className={cx('size-2 rounded-full', dot)} />
       {label}
-      {mode !== 'stopped' && pid ? <span className="opacity-75">· PID {pid}</span> : null}
+      {mode !== 'stopped' && pid ? <span className="opacity-75">· PID: {pid}</span> : null}
     </span>
   )
 }
@@ -97,7 +106,7 @@ function KillSwitchBadge({ active }: { active: boolean }) {
       )}
     >
       <OctagonAlert className="size-3.5" strokeWidth={2} aria-hidden="true" />
-      KILL_SWITCH · {active ? 'PAUSED' : 'OFF'}
+      KILL_SWITCH: {active ? 'PAUSED' : 'OFF'}
     </span>
   )
 }
@@ -377,12 +386,40 @@ function Dashboard() {
 
   const fillColumns: Column<Record<string, string>>[] = [
     { key: 'timestamp_et', label: 'Time (ET)', width: 'minmax(170px,1.1fr)', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
-    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
-    { key: 'delta', label: 'Delta', align: 'right', width: '70px', cell: (r) => r.delta || '—' },
+    {
+      key: 'side',
+      label: 'Side',
+      width: '70px',
+      cell: (r) => {
+        const n = Number(r.delta)
+        if (!r.delta || !Number.isFinite(n) || n === 0) return '—'
+        return <span className={cx('caps text-[10.5px]', n < 0 ? 'text-risk' : 'text-emerald-400')}>{n < 0 ? 'SELL' : 'BUY'}</span>
+      },
+    },
+    {
+      key: 'qty',
+      label: 'Qty',
+      align: 'right',
+      width: '60px',
+      cell: (r) => {
+        const n = Number(r.delta)
+        return r.delta && Number.isFinite(n) ? Math.abs(Math.round(n)) : '—'
+      },
+    },
     { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => px(r.fill_price) },
-    { key: 'slippage_vs_close', label: 'Slip', align: 'right', width: '80px', cell: (r) => px(r.slippage_vs_close, 3) },
+    {
+      key: 'slippage_vs_close',
+      label: 'Slip',
+      align: 'right',
+      width: '90px',
+      cell: (r) => {
+        const s = traderSlip(r.slippage_vs_close)
+        return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
+      },
+    },
     { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => px(r.commission) },
     { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
+    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -395,8 +432,8 @@ function Dashboard() {
     { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => px(r.spread, 3) },
     { key: 's0_signal', label: 'S0 sig', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
     { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
-    { key: 'target_net', label: 'Target', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
-    { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{r.hypothetical_order || '—'}</span> },
+    { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
+    { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{orderText(r.hypothetical_order)}</span> },
   ]
 
   const latestAudit = status?.latest_audit
@@ -442,30 +479,27 @@ function Dashboard() {
                 : `Last H1 bar ${clock(status?.last_processed_bar_time)}`
             }
           >
-            Alive check <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
+            Alive check: <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
             <span aria-hidden="true" className="text-faint">
               ·
             </span>{' '}
             {status?.running && status?.liveness?.connected === false ? (
-              <span className="text-risk">TWS reconnecting</span>
+              <span className="text-risk">TWS: reconnecting</span>
             ) : status?.running && status?.liveness ? (
               <>
                 <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-emerald-400 align-middle" />
-                TWS OK
+                TWS: OK
               </>
             ) : (
-              <span className="text-faint">TWS —</span>
+              <span className="text-faint">TWS: —</span>
             )}
           </span>
           <span>
-            GLD quote{' '}
-            <span className="text-fg">
-              bid {gldBid} / ask {gldAsk}
-            </span>{' '}
-            <span className="text-faint">·</span> spread <span className="text-fg">{gldSpread}</span>
+            BID: <span className="text-fg">{gldBid}</span> / ASK: <span className="text-fg">{gldAsk}</span>{' '}
+            <span className="text-faint">·</span> SPREAD: <span className="text-fg">{gldSpread}</span>
           </span>
           <span className="ml-auto hidden sm:inline">
-            State <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
+            State: <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
           </span>
         </section>
 
@@ -531,7 +565,7 @@ function Dashboard() {
               label="Net live P&L"
               value={kpiNet}
               format={moneyValue}
-              note={`${live?.fill_count ?? 0} live fills`}
+              note={`FILLS: ${live?.fill_count ?? 0}`}
               alert={kpiNet < 0}
               delay={80}
             />
@@ -540,7 +574,7 @@ function Dashboard() {
               label="Realized P&L"
               value={kpiRealized}
               format={moneyValue}
-              note={`comm ${usd(live?.commissions ?? 0)}`}
+              note={`COMM: ${usd(live?.commissions ?? 0)}`}
               alert={kpiRealized < 0}
               delay={140}
             />
@@ -549,15 +583,15 @@ function Dashboard() {
               label="Unrealized P&L"
               value={kpiUnrealized}
               format={moneyValue}
-              note={live && live.open_qty ? `open ${live.open_qty} @ ${px(live.avg_cost)}` : 'flat'}
+              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${px(live.avg_cost)}` : 'FLAT'}
               alert={kpiUnrealized < 0}
               delay={200}
             />
             <Kpi
-              label="Open net shares (target)"
+              label="Position"
               value={kpiTarget}
               format={(n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(Math.round(n))}`}
-              note={`IBKR ${ibkrNow === null || ibkrNow === undefined ? '—' : ibkrNow}`}
+              note={`IBKR: ${ibkrNow === null || ibkrNow === undefined ? '—' : ibkrNow}`}
               alert={ibkrNow !== null && ibkrNow !== undefined && Number(ibkrNow) !== kpiTarget}
               delay={260}
             />
@@ -565,7 +599,7 @@ function Dashboard() {
               label="Sim baseline · Combined"
               value={combined?.summary.net_pnl ?? 0}
               format={moneyValue}
-              note={combined ? `${combined.summary.trades} trades · PF ${pfStr(combined.summary)}` : 'no replay data'}
+              note={combined ? `TRADES: ${combined.summary.trades} · PF: ${pfStr(combined.summary)}` : 'NO REPLAY DATA'}
               alert={(combined?.summary.net_pnl ?? 0) < 0}
               delay={320}
             />
@@ -617,10 +651,23 @@ function Dashboard() {
                 ))}
                 {(chartView === 'Benchmarks' || chartView === '% Return') && (
                   <span className="caps tnum ml-auto text-[10.5px] text-muted">
-                    GLD {pctStr(bench?.gld.pct_return)} · SPY {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
+                    GLD: {pctStr(bench?.gld.pct_return)} · SPY: {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
                   </span>
                 )}
               </div>
+              {chartView === 'Live' && live && live.fill_count > 0 && (
+                <p className="caps tnum mt-4 border-t border-line pt-3 text-[10.5px] text-muted">
+                  EXECUTION: AVG SLIP:{' '}
+                  {live.avg_slippage === null ? (
+                    '—'
+                  ) : (
+                    <span className={slipTone(-live.avg_slippage)}>{slipText(-live.avg_slippage)}</span>
+                  )}{' '}
+                  <span className="text-faint">·</span> AVG SPREAD:{' '}
+                  {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(3)}`}{' '}
+                  <span className="text-faint">·</span> IBKR COMM: {usd(live.commissions)}
+                </p>
+              )}
 
               <div className="mt-8 grid gap-x-10 gap-y-6 border-t border-line pt-6 lg:grid-cols-2">
                 <div>
@@ -675,12 +722,6 @@ function Dashboard() {
                     </span>
                     <span className="text-right text-[12px] text-muted">H1 cache</span>
                   </div>
-                  {live && live.fill_count > 0 && (
-                    <p className="mt-3 font-mono text-[12px] text-muted">
-                      Live fees: avg slip {live.avg_slippage === null ? '—' : live.avg_slippage.toFixed(3)} · avg spread{' '}
-                      {live.avg_spread === null ? '—' : live.avg_spread.toFixed(3)} · comm {usd(live.commissions)}
-                    </p>
-                  )}
                 </div>
               </div>
             </Panel>
@@ -691,7 +732,7 @@ function Dashboard() {
             <Panel
               id="positions"
               title="Open positions"
-              meta={`${status?.state_source ?? 'state.json'} · target net ${kpiTarget > 0 ? '+' : ''}${kpiTarget}`}
+              meta={`NET POSITION: ${kpiTarget > 0 ? '+' : ''}${kpiTarget}`}
             >
               <div className="mt-6">
                 <DataTable
@@ -710,13 +751,6 @@ function Dashboard() {
                   enterDelay={0}
                 />
               </div>
-              {status?.latest_audit && (
-                <p className="caps tnum mt-4 text-[10.5px] text-muted">
-                  Last bar {clock(status.latest_audit.bar_time_et)} · close {px(status.latest_audit.close)} · S0 sig{' '}
-                  {status.latest_audit.s0_signal ?? '—'} · S1 sig {status.latest_audit.s1_signal ?? '—'} · order{' '}
-                  {status.latest_audit.hypothetical_order || '—'}
-                </p>
-              )}
             </Panel>
           </div>
 
@@ -726,16 +760,25 @@ function Dashboard() {
               id="activity"
               title="Activity"
               meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `${logs?.audit.length ?? 0} rows`}
-              actions={<TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />}
             >
-              <div className="mt-6">
+              {status?.latest_audit && (
+                <p className="caps tnum mt-3 text-[10.5px] text-muted">
+                  LAST BAR: {clock(status.latest_audit.bar_time_et)} · CLOSE: {px(status.latest_audit.close)} · S0 SIG:{' '}
+                  {status.latest_audit.s0_signal ?? '—'} · S1 SIG: {status.latest_audit.s1_signal ?? '—'} · ORDER:{' '}
+                  {orderText(status.latest_audit.hypothetical_order)}
+                </p>
+              )}
+              <div className="mt-4">
+                <TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />
+              </div>
+              <div className="mt-5">
                 {logTab === 'Fills' && (
                   <DataTable
                     label="Fills"
                     columns={fillColumns}
                     rows={logs?.fills ?? []}
                     rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
-                    minWidth={780}
+                    minWidth={860}
                     enterDelay={0}
                     empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
                   />
@@ -818,7 +861,7 @@ function Dashboard() {
                     <>
                       <span className="caps text-[10px] text-muted">Quote</span>
                       <span className="tnum text-muted">
-                        bid {px(flattenPreview.quote.bid)} / ask {px(flattenPreview.quote.ask)}
+                        BID: {px(flattenPreview.quote.bid)} / ASK: {px(flattenPreview.quote.ask)}
                         {flattenPreview.quote.is_delayed ? ' · delayed' : ''}
                       </span>
                     </>
