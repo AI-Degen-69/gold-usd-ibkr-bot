@@ -423,7 +423,13 @@ function Dashboard() {
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
-    { key: 'timestamp_et', label: 'Time (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
+    {
+      key: 'timestamp_et',
+      label: 'Time (ET)',
+      width: '190px',
+      sort: (r) => r.timestamp_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span>,
+    },
     { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
     { key: 'bar_time_et', label: 'Bar (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.bar_time_et)}</span> },
     { key: 'close', label: 'Close', align: 'right', width: '80px', cell: (r) => px(r.close) },
@@ -788,6 +794,7 @@ function Dashboard() {
                     label="Audit log, last 50 rows"
                     columns={auditColumns}
                     rows={logs?.audit ?? []}
+                    defaultSort={{ key: 'timestamp_et', dir: -1 }}
                     rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
                     minWidth={1180}
                     enterDelay={0}
