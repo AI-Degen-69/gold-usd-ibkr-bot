@@ -85,7 +85,7 @@ const traderSlip = (v: number | string | null | undefined) => {
   return Number.isFinite(n) ? -n : null
 }
 const slipText = (friendly: number) =>
-  `${friendly > 0 ? '+' : friendly < 0 ? '−' : ''}$${Math.abs(friendly).toFixed(3)}`
+  `${friendly > 0 ? '+' : friendly < 0 ? '−' : ''}$${Math.abs(friendly).toFixed(2)}`
 const slipTone = (friendly: number) => (friendly > 0 ? 'text-emerald-400' : friendly < 0 ? 'text-risk' : undefined)
 const orderText = (order: string | null | undefined) => (!order || order === 'NOOP' ? '—' : order)
 
@@ -134,6 +134,33 @@ function KillSwitchBadge({ active }: { active: boolean }) {
   )
 }
 
+function DayPager({ days, selected, onChange }: { days: string[]; selected: string; onChange: (day: string) => void }) {
+  const index = days.indexOf(selected)
+  return (
+    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-muted">
+      <button
+        type="button"
+        disabled={index <= 0}
+        onClick={() => onChange(days[index - 1] ?? selected)}
+        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <ChevronLeft className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        Newer
+      </button>
+      <span>DATE: {selected || '—'}</span>
+      <button
+        type="button"
+        disabled={index < 0 || index >= days.length - 1}
+        onClick={() => onChange(days[index + 1] ?? selected)}
+        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Older
+        <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
 function PositionCell({ p }: { p: Position }) {
   return (
     <span
@@ -164,6 +191,7 @@ function Dashboard() {
   const [flattenConfirm, setFlattenConfirm] = useState('')
   const [flattenResult, setFlattenResult] = useState<FlattenResult | null>(null)
   const [logTab, setLogTab] = useState<LogTab>('Fills')
+  const [fillsDay, setFillsDay] = useState<string | null>(null)
   const [auditDay, setAuditDay] = useState<string | null>(null)
   const [chartView, setChartView] = useState<ChartView>('Simulation')
   const firstLoad = useRef(true)
@@ -409,7 +437,13 @@ function Dashboard() {
   ]
 
   const fillColumns: Column<Record<string, string>>[] = [
-    { key: 'timestamp_et', label: 'Time (ET)', width: 'minmax(170px,1.1fr)', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
+    {
+      key: 'timestamp_et',
+      label: 'Time (IL)',
+      width: '110px',
+      sort: (r) => r.timestamp_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{israelTime(r.timestamp_et)}</span>,
+    },
     {
       key: 'side',
       label: 'Side',
@@ -422,7 +456,7 @@ function Dashboard() {
     },
     {
       key: 'qty',
-      label: 'Qty',
+      label: 'Qty.',
       align: 'right',
       width: '60px',
       cell: (r) => {
@@ -443,7 +477,7 @@ function Dashboard() {
     },
     { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => usdPx(r.commission) },
     { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
-    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
+    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => r.mode || '—' },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
@@ -472,12 +506,20 @@ function Dashboard() {
     { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
   ]
 
+  const fillsDays = useMemo(
+    () => Array.from(new Set((logs?.fills ?? []).map(auditDayOf).filter(Boolean))).sort().reverse(),
+    [logs?.fills],
+  )
+  const selectedFillsDay = fillsDay && fillsDays.includes(fillsDay) ? fillsDay : (fillsDays[0] ?? '')
+  const fillsDayRows = useMemo(
+    () => (logs?.fills ?? []).filter((r) => auditDayOf(r) === selectedFillsDay),
+    [logs?.fills, selectedFillsDay],
+  )
   const auditDays = useMemo(
     () => Array.from(new Set((logs?.audit ?? []).map(auditDayOf).filter(Boolean))).sort().reverse(),
     [logs?.audit],
   )
   const selectedAuditDay = auditDay && auditDays.includes(auditDay) ? auditDay : (auditDays[0] ?? '')
-  const selectedAuditIndex = auditDays.indexOf(selectedAuditDay)
   const auditDayRows = useMemo(
     () => (logs?.audit ?? []).filter((r) => auditDayOf(r) === selectedAuditDay),
     [logs?.audit, selectedAuditDay],
@@ -806,46 +848,30 @@ function Dashboard() {
             <Panel
               id="activity"
               title="Activity"
-              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `Showing ${auditDayRows.length} / ${logs?.audit.length ?? 0} Rows`}
+              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `Showing ${fillsDayRows.length} / ${logs?.fills.length ?? 0} Rows` : `Showing ${auditDayRows.length} / ${logs?.audit.length ?? 0} Rows`}
             >
               <div className="mt-4">
                 <TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />
               </div>
               <div className="mt-5">
                 {logTab === 'Fills' && (
-                  <DataTable
-                    label="Fills"
-                    columns={fillColumns}
-                    rows={logs?.fills ?? []}
-                    rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
-                    minWidth={860}
-                    enterDelay={0}
-                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
-                  />
+                  <>
+                    <DayPager days={fillsDays} selected={selectedFillsDay} onChange={setFillsDay} />
+                    <DataTable
+                      label="Fills, selected ET day"
+                      columns={fillColumns}
+                      rows={fillsDayRows}
+                      defaultSort={{ key: 'timestamp_et', dir: -1 }}
+                      rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
+                      minWidth={860}
+                      enterDelay={0}
+                      empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
+                    />
+                  </>
                 )}
                 {logTab === 'Audit' && (
                   <>
-                    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-muted">
-                      <button
-                        type="button"
-                        disabled={selectedAuditIndex <= 0}
-                        onClick={() => setAuditDay(auditDays[selectedAuditIndex - 1] ?? selectedAuditDay)}
-                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <ChevronLeft className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-                        Newer
-                      </button>
-                      <span>DATE: {selectedAuditDay || '—'}</span>
-                      <button
-                        type="button"
-                        disabled={selectedAuditIndex < 0 || selectedAuditIndex >= auditDays.length - 1}
-                        onClick={() => setAuditDay(auditDays[selectedAuditIndex + 1] ?? selectedAuditDay)}
-                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Older
-                        <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-                      </button>
-                    </div>
+                    <DayPager days={auditDays} selected={selectedAuditDay} onChange={setAuditDay} />
                     <DataTable
                       label="Audit log, selected ET day"
                       columns={auditColumns}
