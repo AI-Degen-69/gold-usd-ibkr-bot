@@ -71,6 +71,7 @@ def main(argv=None) -> int:
             "delta": plan["delta"], "limit_price": _fmt(tele.get("limit_price")),
             "fill_price": _fmt(tele.get("avg_fill_price")),
             "slippage_vs_close": "", "commission": _fmt(tele.get("commission")),
+            "commission_complete": _fmt(tele.get("commission_complete")),
             "status": tele.get("status", ""), "ibkr_net_after": qty + plan["delta"],
             "detail": "flatten_gld --confirm-live"})
         print("state.json reset to flat; fill logged to logs/fills.csv")

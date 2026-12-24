@@ -747,6 +747,68 @@ def test_closing_position_realizes_both_commissions_and_resets_unrealized():
     assert m["closed_trades"] == 1
 
 
+def test_status_dry_run_position_ignores_live_fill_basis(env):
+    state = _state(s1_side=-1, s1_qty=5)
+    state["s1"]["entry_price"] = 330.0
+    env.state_dry.write_text(json.dumps(state))
+    env.lock.write_text(str(os.getpid()))
+    env.events.write_text(
+        "2026-12-23T19:00:11-05:00 HEARTBEAT cycle ok mode=dry-run target_net=-5 ibkr=-5\n")
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:27:08-05:00,live,s1 SHORT 5,331.36,331.87,332.0,"
+        "0.13,False,-5,331.82,331.97,-0.61,1.30,Filled,-5,SLD 5 GLD\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,330.93,330.97,331.08,"
+        "0.11,False,0,0,0,0,-1,5,-5,-5.0,0.0,NOOP,,note\n")
+    s1 = env.client.get("/api/status").json()["positions"]["S1"]
+    assert s1["entry_price"] == pytest.approx(330.0)
+    assert s1["avg_cost"] == pytest.approx(330.0)
+    assert s1["unrealized_pnl"] == pytest.approx(-4.65)
+
+
+def test_status_live_override_requires_matching_signed_quantity(env):
+    state = _state(s1_side=-1, s1_qty=3)
+    state["s1"]["entry_price"] = 105.0
+    env.state_live.write_text(json.dumps(state))
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:00:00-05:00,live,s0 BUY 5,100,100,100.1,"
+        "0.1,False,5,100,100,0,1.30,Filled,5,BOT 5 GLD\n"
+        "2026-12-23T18:05:00-05:00,live,s0 SELL 3,110,109.9,110,"
+        "0.1,False,-3,110,110,0,1.30,Filled,2,SLD 3 GLD\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,105,104.9,105.1,"
+        "0.2,False,0,0,1,3,-1,3,2,2.0,0.0,NOOP,,note\n")
+    s1 = env.client.get("/api/status").json()["positions"]["S1"]
+    assert s1["target_net"] == -3
+    assert s1["entry_price"] == pytest.approx(105.0)
+    assert s1["avg_cost"] == pytest.approx(105.0)
+    assert s1["unrealized_pnl"] == pytest.approx(0.0)
+
+
+def test_live_metrics_marks_missing_or_partial_commission_incomplete():
+    audit = [{"timestamp_et": "2026-12-22T13:00:00-05:00", "mode": "live",
+              "close": "105", "spread": "0.2"}]
+    missing = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                "delta": "5", "fill_price": "100", "commission": ""}]
+    assert api.compute_live_metrics(missing, audit)["commission_complete"] is False
+
+    partial = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                "delta": "5", "fill_price": "100", "commission": "1.30",
+                "commission_complete": "False"}]
+    m = api.compute_live_metrics(partial, audit)
+    assert m["commission_complete"] is False
+    assert m["commissions"] == pytest.approx(1.30)
+
+    complete = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                 "delta": "5", "fill_price": "100", "commission": "1.30",
+                 "commission_complete": "True"}]
+    assert api.compute_live_metrics(complete, audit)["commission_complete"] is True
+
+
 def test_fills_csv_limit_price_backward_compat(env):
     old_header = ("timestamp_et,mode,strategy_events,signal_bar_close,bid,ask,spread,"
                   "is_delayed,delta,fill_price,slippage_vs_close,commission,status,"

@@ -330,6 +330,7 @@ function Dashboard() {
   const kpiNet = live?.net_pnl ?? 0
   const kpiRealized = live?.realized_pnl ?? 0
   const kpiUnrealized = live?.unrealized_pnl ?? 0
+  const feesIncomplete = live?.commission_complete === false
   const kpiTarget = status?.target_net ?? 0
   const ibkrNow = status?.latest_audit?.current_ibkr_qty ?? null
 
@@ -423,7 +424,7 @@ function Dashboard() {
     {
       key: 'avg_cost',
       label: 'Avg cost',
-      title: 'Includes entry commission, matches IBKR Avg Px',
+      title: 'Live fill cost when matched (includes entry commission), else strategy entry',
       align: 'right',
       width: '1fr',
       cell: (r) => usdPx(r.avg_cost ?? r.entry_price),
@@ -679,7 +680,7 @@ function Dashboard() {
               label="Net live P&L"
               value={kpiNet}
               format={moneyValue}
-              note={`FILLS: ${live?.fill_count ?? 0} · COMM: ${usd(live?.commissions ?? 0)}`}
+              note={`FILLS: ${live?.fill_count ?? 0} · COMM: ${usd(live?.commissions ?? 0)}${feesIncomplete ? ' (PARTIAL)' : ''}`}
               alert={kpiNet < 0}
               delay={80}
             />
@@ -688,7 +689,7 @@ function Dashboard() {
               label="Realized P&L"
               value={kpiRealized}
               format={moneyValue}
-              note={`CLOSED: ${live?.closed_trades ?? 0}`}
+              note={`CLOSED: ${live?.closed_trades ?? 0}${feesIncomplete ? ' · FEES INCOMPLETE' : ''}`}
               alert={kpiRealized < 0}
               delay={140}
             />
@@ -697,7 +698,7 @@ function Dashboard() {
               label="Unrealized P&L"
               value={kpiUnrealized}
               format={moneyValue}
-              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${usdPx(live.avg_cost)}` : 'FLAT'}
+              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${usdPx(live.avg_cost)}${feesIncomplete ? ' (EST.)' : ''}` : 'FLAT'}
               alert={kpiUnrealized < 0}
               delay={200}
             />
@@ -730,7 +731,7 @@ function Dashboard() {
                   : chartView === '% Return'
                     ? `normalized % return ($${(RETURN_BASE_USD / 1000).toFixed(0)}k base)`
                     : chartView === 'Live'
-                      ? 'live fills only'
+                      ? `live fills only${feesIncomplete ? ' · fees incomplete' : ''}`
                       : sim && sim.available
                         ? `${sim.bars} H1 bars`
                         : ''
@@ -780,6 +781,7 @@ function Dashboard() {
                   <span className="text-faint">·</span> AVG. SPREAD:{' '}
                   {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(2)}`}{' '}
                   <span className="text-faint">·</span> IBKR COMM.: {usd(live.commissions)}
+                  {feesIncomplete ? ' (INCOMPLETE)' : ''}
                 </p>
               )}
 

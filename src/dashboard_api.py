@@ -259,19 +259,31 @@ def build_status() -> dict:
             "hypothetical_order", "notes")}
     s0 = _position_view(raw.get("s0"))
     s1 = _position_view(raw.get("s1"))
-    # Show the real fill average cost in Open positions when a live fill covers it.
-    live = compute_live_metrics(_read_csv_rows(FILLS_CSV), audit_rows)
+    # Show the real fill average cost in Open positions only when it maps to
+    # the sole open strategy and all live commissions are known.
+    live = None
+    if not use_dry:
+        try:
+            live = compute_live_metrics(_read_csv_rows(FILLS_CSV), audit_rows,
+                                        with_curve=False)
+        except Exception:
+            live = None
     mark = _f(latest.get("close")) if latest else None
     for v in (s0, s1):
         if not v["qty"] or v["entry_price"] is None or mark is None:
             continue
         v["unrealized_pnl"] = round(v["target_net"] * (mark - v["entry_price"]), 2)
-    if live["open_qty"] and live["avg_cost"] is not None:
+    if (live and live["open_qty"] and live["avg_cost"] is not None
+            and live["commission_complete"]):
         open_views = [v for v in (s0, s1) if v["qty"]]
-        if len(open_views) == 1:
+        if len(open_views) == 1 and open_views[0]["target_net"] == live["open_qty"]:
             open_views[0]["entry_price"] = live["avg_cost"]
             open_views[0]["avg_cost"] = live["avg_cost"]
-            open_views[0]["unrealized_pnl"] = live["unrealized_pnl"]
+            if mark is not None:
+                open_views[0]["unrealized_pnl"] = round(
+                    live["open_qty"] * (mark - live["avg_cost"]), 2)
+            else:
+                open_views[0]["unrealized_pnl"] = None
     return {
         "running": running, "pid": pid, "mode": mode,
         "kill_switch": Path(KILL_SWITCH).exists(),
@@ -405,13 +417,15 @@ def _sort_key(ts: str) -> str:
         return ts
 
 
-def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
+def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict],
+                         with_curve: bool = True) -> dict:
     """Reconstruct live P&L from fills.csv with average-cost accounting.
 
     Only live modes count (mode starts with 'live'; dry-run/what-if excluded).
     Unrealized P&L marks the open position at the latest audit close.
     """
     executed = []
+    commission_complete = True
     for r in fill_rows:
         if not str(r.get("mode", "")).startswith("live"):
             continue
@@ -419,12 +433,21 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
         delta = _f(r.get("delta"))
         if price is None or delta is None:
             continue
+        raw_comm = _f(r.get("commission"))
+        marker = r.get("commission_complete")
+        if marker is None or str(marker).strip() == "":
+            row_known = raw_comm is not None
+        else:
+            row_known = str(marker).strip().lower() in ("true", "1", "yes")
+        if raw_comm is None or not row_known:
+            commission_complete = False
         executed.append({
             "timestamp_et": r.get("timestamp_et", ""), "mode": r.get("mode"),
             "delta": delta, "fill_price": price,
             "signal_bar_close": _f(r.get("signal_bar_close")),
             "slippage_vs_close": _f(r.get("slippage_vs_close")),
-            "commission": _f(r.get("commission")) or 0.0,
+            "commission": raw_comm or 0.0,
+            "commission_complete": row_known,
             "status": r.get("status", ""), "strategy_events": r.get("strategy_events", ""),
             "detail": r.get("detail", ""),
         })
@@ -438,19 +461,20 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
     spreads = live_audit_spreads or audit_spreads
 
     marks = []
-    for r in audit_rows:
-        close = _f(r.get("close"))
-        if close is not None and r.get("timestamp_et"):
-            marks.append((r["timestamp_et"], close))
-
-    first_fill_ts = _sort_key(executed[0]["timestamp_et"]) if executed else None
+    if with_curve:
+        for r in audit_rows:
+            close = _f(r.get("close"))
+            if close is not None and r.get("timestamp_et"):
+                marks.append((r["timestamp_et"], close))
 
     timeline = []
     for r in executed:
         timeline.append((_sort_key(r["timestamp_et"]), 0, "fill", r, r["timestamp_et"]))
-    for ts, close in marks:
-        if first_fill_ts is not None and _sort_key(ts) >= first_fill_ts:
-            timeline.append((_sort_key(ts), 1, "mark", close, ts))
+    if with_curve:
+        first_fill_ts = _sort_key(executed[0]["timestamp_et"]) if executed else None
+        for ts, close in marks:
+            if first_fill_ts is not None and _sort_key(ts) >= first_fill_ts:
+                timeline.append((_sort_key(ts), 1, "mark", close, ts))
     timeline.sort(key=lambda x: (x[0], x[1]))
 
     qty = 0.0
@@ -491,17 +515,19 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
             last_price = price
         else:
             last_price = float(data)
-        unreal = qty * (last_price - avg_cost) if qty else 0.0
-        curve.append({
-            "t": disp_ts,
-            "equity": round(realized_net + unreal, 2),
-            "realized": round(realized_net, 2),
-            "unrealized": round(unreal, 2),
-        })
-    curve = _collapse_curve(curve)
-    if len(curve) > 400:
-        step = (len(curve) - 1) / 399
-        curve = [curve[round(i * step)] for i in range(400)]
+        if with_curve:
+            unreal = qty * (last_price - avg_cost) if qty else 0.0
+            curve.append({
+                "t": disp_ts,
+                "equity": round(realized_net + unreal, 2),
+                "realized": round(realized_net, 2),
+                "unrealized": round(unreal, 2),
+            })
+    if with_curve:
+        curve = _collapse_curve(curve)
+        if len(curve) > 400:
+            step = (len(curve) - 1) / 399
+            curve = [curve[round(i * step)] for i in range(400)]
 
     unrealized = qty * (last_price - avg_cost) if (qty and last_price is not None) else 0.0
     return {
@@ -511,6 +537,7 @@ def compute_live_metrics(fill_rows: list[dict], audit_rows: list[dict]) -> dict:
         "unrealized_pnl": round(unrealized, 2),
         "net_pnl": round(realized_net + unrealized, 2),
         "commissions": round(commissions, 2),
+        "commission_complete": commission_complete,
         "avg_slippage": round(sum(slippages) / len(slippages), 4) if slippages else None,
         "avg_spread": round(sum(spreads) / len(spreads), 4) if spreads else None,
         "open_qty": qty,

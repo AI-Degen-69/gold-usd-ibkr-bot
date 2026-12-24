@@ -76,6 +76,7 @@ export type Analytics = {
     unrealized_pnl: number
     net_pnl: number
     commissions: number
+    commission_complete: boolean
     avg_slippage: number | null
     avg_spread: number | null
     open_qty: number
