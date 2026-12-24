@@ -19,6 +19,7 @@ def connect_ib(readonly: bool = True, client_id: int | None = None) -> IB:
     """Connect to TWS. Default clientId is config.CLIENT_ID (50, the live bot).
     On-demand tools (dashboard preflight/flatten) pass client_id=51."""
     ib = IB()
+    ib.RequestTimeout = 10.0  # bound qualifyContracts; default 0 waits forever
     ib.connect(config.TWS_HOST, config.TWS_PORT,
                clientId=config.CLIENT_ID if client_id is None else client_id,
                readonly=readonly, timeout=10)

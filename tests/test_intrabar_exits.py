@@ -100,9 +100,9 @@ def test_position_stream_ignores_delayed_and_stale_ticks():
     stream = ibkr.PositionStream(ib, _contract())
     stream.sync(True, now_et=_et(10, 0))
     assert stream.quote() is None
-    ib.ticker = FakeTicker(bid=float("nan"), ask=-1.0, last=0.0, marketDataType=1)
+    stream.ticker = FakeTicker(bid=float("nan"), ask=-1.0, last=0.0, marketDataType=1)
     assert stream.quote() is None
-    ib.ticker = FakeTicker(bid=100.0, ask=100.1, last=100.0, marketDataType=2)
+    stream.ticker = FakeTicker(bid=100.0, ask=100.1, last=100.0, marketDataType=2)
     assert stream.quote() is None
 
 
@@ -227,6 +227,126 @@ def test_sleep_loop_polls_open_position_never_history_and_reconnects(tmp_path, m
     assert fresh.requests and fresh.requests[0] == "SMART"
     assert old.hist_requests == [] and fresh.hist_requests == []
     assert len([s for s in sleeps if s > 0]) > 50
+
+def test_intrabar_partial_fill_keeps_remaining_position_and_records_fill(tmp_path, monkeypatch):
+    state_path = tmp_path / "state_dry.json"
+    fills = tmp_path / "fills.csv"
+    monkeypatch.setattr(bot, "FILLS_PATH", fills)
+    events = []
+    monkeypatch.setattr(bot, "event_log", events.append)
+    state = _state_long()
+    state.save(state_path)
+    ib = FakeIB(positions_qty=5.0)
+    calls = []
+    def fake_execute(ib_, contract_, delta, quote, **kwargs):
+        calls.append(delta)
+        return {"status": "Cancelled", "filled_qty": 2, "avg_fill_price": 94.2,
+                "limit_price": 93.95, "commission": 1.3, "commission_complete": True,
+                "slippage_vs_signal_close": 0.2}
+    monkeypatch.setattr(bot, "execute_delta", fake_execute)
+    q = {"bid": 94.0, "ask": 94.1, "last": 94.0, "spread": 0.1,
+         "is_delayed": False, "source": "live", "source_tier": "stream_smart"}
+    assert bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                     mode="live", state_path=state_path) == []
+    assert calls == [-5]
+    assert state.s1.side == 1 and state.s1.qty == 3
+    persisted = BotState.load(state_path)
+    assert persisted.s1.side == 1 and persisted.s1.qty == 3
+    assert fills.exists()
+    text = fills.read_text()
+    assert "intrabar partial exit" in text and "Cancelled" in text and "94.2" in text
+    assert any("partial exit" in e and "2/5" in e for e in events)
+
+
+def test_intrabar_fill_log_failure_does_not_stop_handler(tmp_path, monkeypatch):
+    state_path = tmp_path / "state_dry.json"
+    monkeypatch.setattr(bot, "FILLS_PATH", tmp_path / "fills.csv")
+    events = []
+    monkeypatch.setattr(bot, "event_log", events.append)
+    monkeypatch.setattr(bot, "_append_csv",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("read-only")))
+    state = _state_long()
+    state.save(state_path)
+    ib = FakeIB(positions_qty=5.0)
+    monkeypatch.setattr(bot, "execute_delta", lambda *a, **k: {
+        "status": "Filled", "filled_qty": 5, "avg_fill_price": 94.0,
+        "limit_price": 93.95, "commission": 1.3, "commission_complete": True,
+        "slippage_vs_signal_close": 0.2})
+    q = {"bid": 94.0, "ask": 94.1, "last": 94.0, "spread": 0.1,
+         "is_delayed": False, "source": "live", "source_tier": "stream_smart"}
+    out = bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                    mode="live", state_path=state_path)
+    assert out and "INTRABAR_SL" in out[0]
+    assert state.s1.is_flat and BotState.load(state_path).s1.is_flat
+    assert any("FILL_LOG_FAILED" in e and "read-only" in e for e in events)
+
+
+def test_intrabar_halt_all_blocks_exit_but_plain_kill_switch_allows_it(tmp_path, monkeypatch):
+    state_path = tmp_path / "state_dry.json"
+    kill_path = tmp_path / "KILL_SWITCH"
+    kill_path.write_text("enabled\n")
+    monkeypatch.setattr(bot, "FILLS_PATH", tmp_path / "fills.csv")
+    events = []
+    monkeypatch.setattr(bot, "event_log", events.append)
+    state = _state_long()
+    state.save(state_path)
+    ib = FakeIB(positions_qty=5.0)
+    monkeypatch.setattr(bot, "execute_delta",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not trade")))
+    q = {"bid": 94.0, "ask": 94.1, "last": 94.0, "spread": 0.1,
+         "is_delayed": False, "source": "live", "source_tier": "stream_smart"}
+    assert bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                     mode="live", state_path=state_path,
+                                     halt_all=True, kill_path=kill_path) == []
+    assert state.s1.side == 1 and state.s1.qty == 5
+    assert any("INTRABAR_BLOCKED halt_all" in e for e in events)
+
+    monkeypatch.setattr(bot, "execute_delta", lambda *a, **k: {
+        "status": "Filled", "filled_qty": 5, "avg_fill_price": 94.0})
+    out = bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                    mode="live", state_path=state_path,
+                                    halt_all=False, kill_path=kill_path)
+    assert out and "INTRABAR_SL" in out[0] and state.s1.is_flat
+
+
+def test_intrabar_adopts_external_flatten_and_skips_open_order_retry(tmp_path, monkeypatch):
+    state_path = tmp_path / "state_dry.json"
+    monkeypatch.setattr(bot, "FILLS_PATH", tmp_path / "fills.csv")
+    events = []
+    monkeypatch.setattr(bot, "event_log", events.append)
+    monkeypatch.setattr(bot, "execute_delta",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not trade")))
+    state = _state_long()
+    state.save(state_path)
+    BotState().save(state_path)  # operator flatten cleared persisted state
+    ib = FakeIB(positions_qty=0.0)
+    q = {"bid": 94.0, "ask": 94.1, "last": 94.0, "spread": 0.1,
+         "is_delayed": False, "source": "live", "source_tier": "stream_smart"}
+    assert bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                     mode="live", state_path=state_path) == []
+    assert state.s1.is_flat
+    assert any("STATE_DISK_SYNC" in e for e in events)
+
+    state = _state_long()
+    state.save(state_path)
+    ib.openOrders = lambda: [SimpleNamespace(contract=SimpleNamespace(symbol="GLD"))]
+    assert bot.handle_intrabar_exits(ib, SimpleNamespace(symbol="GLD"), state, q,
+                                     mode="live", state_path=state_path) == []
+    assert state.s1.side == 1 and state.s1.qty == 5
+    assert any("unresolved open GLD order" in e for e in events)
+
+
+def test_connect_ib_sets_bounded_request_timeout(monkeypatch):
+    seen = {}
+    class StubIB:
+        def __init__(self):
+            self.RequestTimeout = 0
+        def connect(self, *a, **k):
+            seen["timeout"] = self.RequestTimeout
+    monkeypatch.setattr(ibkr, "IB", StubIB)
+    ib = ibkr.connect_ib()
+    assert ib.RequestTimeout == 10.0 and seen["timeout"] == 10.0
+
 
 def test_fill_status_normalizes_booleans():
     assert bot._fill_status(True) == "Filled"
