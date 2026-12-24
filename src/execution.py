@@ -125,6 +125,25 @@ def _ref_price(action: str, quote: dict, signal_bar_close):
     return None
 
 
+def _exec_qty(fill) -> float:
+    ex = fill.execution
+    # ib_async v3 Execution uses shares; keep quantity fallback for older shapes.
+    v = getattr(ex, "shares", None)
+    if v is None:
+        v = getattr(ex, "quantity", None)
+    return float(v or 0)
+
+
+def _fill_commission(fill) -> float | None:
+    cr = getattr(fill, "commissionReport", None)
+    if cr is None:
+        return None
+    v = getattr(cr, "commissionAndFees", None)
+    if v is None:
+        v = getattr(cr, "commission", None)
+    return float(v) if v is not None else None
+
+
 def execute_delta(ib, contract, delta_qty: float, quote: dict,
                   account: str = config.ACCOUNT_ID, mode: str = "what_if",
                   signal_bar_close=None, wait_sec: int = 30) -> dict:
@@ -175,13 +194,21 @@ def execute_delta(ib, contract, delta_qty: float, quote: dict,
         ib.sleep(2)
         status = getattr(trade.orderStatus, "status", status)
         filled = float(getattr(trade.orderStatus, "filled", filled) or filled)
+    # execDetails and commissionReport arrive asynchronously; wait briefly.
     fills = getattr(trade, "fills", []) or []
+    for _ in range(10):
+        if fills and all(_fill_commission(f) is not None for f in fills):
+            break
+        ib.sleep(0.5)
+        fills = getattr(trade, "fills", []) or []
     if fills:
-        fq = sum(float(f.execution.quantity) for f in fills)
-        telemetry["avg_fill_price"] = (sum(float(f.execution.price) * float(f.execution.quantity)
-                                           for f in fills) / fq if fq else None)
-        telemetry["commission"] = sum(float(f.commissionReport.commission) for f in fills
-                                       if getattr(f, "commissionReport", None) is not None)
+        fq = sum(_exec_qty(f) for f in fills)
+        telemetry["avg_fill_price"] = (
+            sum(float(f.execution.price) * _exec_qty(f) for f in fills) / fq
+            if fq else getattr(trade.orderStatus, "avgFillPrice", None) or None)
+        comms = [_fill_commission(f) for f in fills]
+        telemetry["commission"] = (sum(c for c in comms if c is not None)
+                                    if any(c is not None for c in comms) else None)
         filled = fq or filled
     else:
         telemetry["avg_fill_price"] = getattr(trade.orderStatus, "avgFillPrice", None) or None

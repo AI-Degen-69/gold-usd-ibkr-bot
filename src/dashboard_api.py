@@ -257,6 +257,12 @@ def build_status() -> dict:
             "hypothetical_order", "notes")}
     s0 = _position_view(raw.get("s0"))
     s1 = _position_view(raw.get("s1"))
+    # Show the real fill average cost in Open positions when a live fill covers it.
+    live = compute_live_metrics(_read_csv_rows(FILLS_CSV), audit_rows)
+    if live["open_qty"] and live["avg_cost"] is not None:
+        open_views = [v for v in (s0, s1) if v["qty"]]
+        if len(open_views) == 1:
+            open_views[0]["entry_price"] = live["avg_cost"]
     return {
         "running": running, "pid": pid, "mode": mode,
         "kill_switch": Path(KILL_SWITCH).exists(),

@@ -317,6 +317,36 @@ def test_flatten_live_invokes_guarded_script_with_client_51(env, monkeypatch):
     assert d["telemetry"]["filled_qty"] == 2
 
 
+def test_live_fill_overrides_open_position_entry_with_avg_cost(env):
+    state = _state(s1_side=-1, s1_qty=5)
+    state["s1"]["entry_price"] = 331.36
+    state["s1"]["sl_price"] = 335.2254
+    state["s1"]["tp_price"] = 320.1502
+    env.state_live.write_text(json.dumps(state))
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:27:08-05:00,live,s1 virtual SHORT 5 @ 331.36,331.36,331.87,332.0,"
+        "0.13,False,-5,331.82,331.97,-0.61,1.30,Filled,-5,SLD 5 GLD @ 331.97\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,330.93,330.97,331.08,"
+        "0.11,False,0,0,0,0,-1,5,-5,-5.0,0.0,NOOP,,note\n")
+    status = env.client.get("/api/status").json()
+    s1 = status["positions"]["S1"]
+    assert s1["entry_price"] == pytest.approx(331.97)
+    assert s1["sl_price"] == pytest.approx(335.2254)
+    assert s1["tp_price"] == pytest.approx(320.1502)
+    assert status["positions"]["S0"]["entry_price"] is None
+    live = env.client.get("/api/analytics").json()["live"]
+    assert live["fill_count"] == 1
+    assert live["commissions"] == pytest.approx(1.30)
+    assert live["open_qty"] == pytest.approx(-5)
+    assert live["avg_cost"] == pytest.approx(331.97)
+    assert live["unrealized_pnl"] == pytest.approx(5.20)
+    assert live["net_pnl"] == pytest.approx(5.20 - 1.30)
+    assert live["avg_slippage"] == pytest.approx(-0.61)
+
+
 def test_live_metrics_zero_fills_graceful():
     audit = [{"timestamp_et": "2026-12-22T17:00:00-05:00", "mode": "dry-run",
               "close": "329.6", "spread": "0.25"}]
