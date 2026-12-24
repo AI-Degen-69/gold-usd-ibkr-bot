@@ -71,7 +71,8 @@ AUDIT_FIELDS = [
 FILLS_FIELDS = [
     "timestamp_et", "mode", "strategy_events", "signal_bar_close", "bid", "ask",
     "spread", "is_delayed", "delta", "limit_price", "fill_price",
-    "slippage_vs_close", "commission", "status", "ibkr_net_after", "detail",
+    "slippage_vs_close", "commission", "commission_complete", "status",
+    "ibkr_net_after", "detail",
 ]
 
 
@@ -255,6 +256,7 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
                     "fill_price": _fmt(tele.get("avg_fill_price")),
                     "slippage_vs_close": _fmt(tele.get("slippage_vs_signal_close")),
                     "commission": _fmt(tele.get("commission")),
+                    "commission_complete": _fmt(tele.get("commission_complete")),
                     "status": tele.get("status", ""),
                     "ibkr_net_after": current_qty + signed_fill, "detail": fill_detail})
 

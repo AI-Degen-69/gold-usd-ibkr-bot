@@ -317,11 +317,45 @@ def test_flatten_live_invokes_guarded_script_with_client_51(env, monkeypatch):
     assert d["telemetry"]["filled_qty"] == 2
 
 
+def test_live_fill_overrides_open_position_entry_with_avg_cost(env):
+    state = _state(s1_side=-1, s1_qty=5)
+    state["s1"]["entry_price"] = 331.36
+    state["s1"]["sl_price"] = 335.2254
+    state["s1"]["tp_price"] = 320.1502
+    env.state_live.write_text(json.dumps(state))
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:27:08-05:00,live,s1 virtual SHORT 5 @ 331.36,331.36,331.87,332.0,"
+        "0.13,False,-5,331.82,331.97,-0.61,1.30,Filled,-5,SLD 5 GLD @ 331.97\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,330.93,330.97,331.08,"
+        "0.11,False,0,0,0,0,-1,5,-5,-5.0,0.0,NOOP,,note\n")
+    status = env.client.get("/api/status").json()
+    s1 = status["positions"]["S1"]
+    assert s1["entry_price"] == pytest.approx(331.71)
+    assert s1["avg_cost"] == pytest.approx(331.71)
+    assert s1["unrealized_pnl"] == pytest.approx(3.90)
+    assert s1["sl_price"] == pytest.approx(335.2254)
+    assert s1["tp_price"] == pytest.approx(320.1502)
+    assert status["positions"]["S0"]["entry_price"] is None
+    live = env.client.get("/api/analytics").json()["live"]
+    assert live["fill_count"] == 1
+    assert live["closed_trades"] == 0
+    assert live["commissions"] == pytest.approx(1.30)
+    assert live["open_qty"] == pytest.approx(-5)
+    assert live["avg_cost"] == pytest.approx(331.71)
+    assert live["realized_pnl"] == pytest.approx(0.0)
+    assert live["unrealized_pnl"] == pytest.approx(3.90)
+    assert live["net_pnl"] == pytest.approx(live["unrealized_pnl"])
+    assert live["avg_slippage"] == pytest.approx(-0.61)
+
+
 def test_live_metrics_zero_fills_graceful():
     audit = [{"timestamp_et": "2026-12-22T17:00:00-05:00", "mode": "dry-run",
               "close": "329.6", "spread": "0.25"}]
     m = api.compute_live_metrics([], audit)
-    assert m["fill_count"] == 0
+    assert m["fill_count"] == 0 and m["closed_trades"] == 0
     assert m["net_pnl"] == 0.0 and m["realized_pnl"] == 0.0 and m["unrealized_pnl"] == 0.0
     assert m["equity_curve"] == [] and m["open_qty"] == 0
     assert m["avg_slippage"] is None
@@ -344,12 +378,12 @@ def test_live_metrics_realized_unrealized_and_filters_modes():
         {"timestamp_et": "2026-12-22T13:00:00-05:00", "mode": "live", "close": "105", "spread": "0.2"},
     ]
     m = api.compute_live_metrics(fills, audit)
-    assert m["fill_count"] == 2
+    assert m["fill_count"] == 2 and m["closed_trades"] == 1
     assert m["commissions"] == pytest.approx(2.6)
-    assert m["realized_pnl"] == pytest.approx(30.0 - 2.6)
-    assert m["unrealized_pnl"] == pytest.approx(10.0)
+    assert m["realized_pnl"] == pytest.approx(27.92)
+    assert m["unrealized_pnl"] == pytest.approx(9.48)
     assert m["net_pnl"] == pytest.approx(37.4)
-    assert m["open_qty"] == 2 and m["avg_cost"] == 100.0
+    assert m["open_qty"] == 2 and m["avg_cost"] == pytest.approx(100.26)
     assert m["avg_slippage"] == pytest.approx(0.15)
     assert m["avg_spread"] == pytest.approx(0.2)  # live audit rows preferred
     assert m["equity_curve"][-1]["equity"] == pytest.approx(37.4)
@@ -645,4 +679,154 @@ def test_pack_trades_and_live_metrics_collapse_duplicate_timestamps():
     assert len(live["equity_curve"]) == 1
     assert live["equity_curve"][0]["t"] == ts_same
     assert live["equity_curve"][0]["equity"] == pytest.approx(0.7)
+
+
+def test_commission_inclusive_cost_basis_short_and_long_open():
+    # Short -5 @ 331.97, entry comm 1.30 -> avg_cost 331.71, realized 0.
+    short_fills = [{
+        "timestamp_et": "2026-12-23T18:27:08-05:00", "mode": "live", "delta": "-5",
+        "fill_price": "331.97", "commission": "1.30", "status": "Filled"}]
+    short_audit = [{
+        "timestamp_et": "2026-12-23T19:00:11-05:00", "mode": "live",
+        "close": "330.93", "spread": "0.11"}]
+    m = api.compute_live_metrics(short_fills, short_audit)
+    assert m["avg_cost"] == pytest.approx(331.71)
+    assert m["realized_pnl"] == 0.0
+    assert m["unrealized_pnl"] == pytest.approx(3.90)
+    assert m["net_pnl"] == pytest.approx(m["unrealized_pnl"])
+    assert m["commissions"] == pytest.approx(1.30)
+    assert m["closed_trades"] == 0
+    assert m["equity_curve"][-1]["realized"] == 0.0
+    assert m["equity_curve"][-1]["equity"] == pytest.approx(3.90)
+
+    # Long 5 @ 100, entry comm 1.30 -> avg_cost 100.26, realized 0.
+    long_fills = [{
+        "timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live", "delta": "5",
+        "fill_price": "100", "commission": "1.30", "status": "Filled"}]
+    long_audit = [{
+        "timestamp_et": "2026-12-22T11:00:00-05:00", "mode": "live",
+        "close": "102", "spread": "0.10"}]
+    m = api.compute_live_metrics(long_fills, long_audit)
+    assert m["avg_cost"] == pytest.approx(100.26)
+    assert m["realized_pnl"] == 0.0
+    assert m["unrealized_pnl"] == pytest.approx(8.70)
+    assert m["net_pnl"] == pytest.approx(m["unrealized_pnl"])
+    assert m["commissions"] == pytest.approx(1.30)
+    assert m["closed_trades"] == 0
+
+
+def test_closing_position_realizes_both_commissions_and_resets_unrealized():
+    long_fills = [
+        {"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live", "delta": "5",
+         "fill_price": "100", "commission": "1.30", "status": "Filled"},
+        {"timestamp_et": "2026-12-22T11:00:00-05:00", "mode": "live", "delta": "-5",
+         "fill_price": "110", "commission": "1.30", "status": "Filled"},
+    ]
+    audit = [{"timestamp_et": "2026-12-22T12:00:00-05:00", "mode": "live",
+              "close": "105", "spread": "0.10"}]
+    m = api.compute_live_metrics(long_fills, audit)
+    assert m["open_qty"] == 0 and m["avg_cost"] is None
+    assert m["realized_pnl"] == pytest.approx(50.0 - 2.60)
+    assert m["unrealized_pnl"] == 0.0
+    assert m["net_pnl"] == pytest.approx(m["realized_pnl"])
+    assert m["commissions"] == pytest.approx(2.60)
+    assert m["closed_trades"] == 1
+
+    short_fills = [
+        {"timestamp_et": "2026-12-23T10:00:00-05:00", "mode": "live", "delta": "-5",
+         "fill_price": "331.97", "commission": "1.30", "status": "Filled"},
+        {"timestamp_et": "2026-12-23T11:00:00-05:00", "mode": "live", "delta": "5",
+         "fill_price": "330", "commission": "1.30", "status": "Filled"},
+    ]
+    m = api.compute_live_metrics(short_fills, audit)
+    assert m["open_qty"] == 0 and m["avg_cost"] is None
+    assert m["realized_pnl"] == pytest.approx(9.85 - 2.60)
+    assert m["unrealized_pnl"] == 0.0
+    assert m["net_pnl"] == pytest.approx(m["realized_pnl"])
+    assert m["commissions"] == pytest.approx(2.60)
+    assert m["closed_trades"] == 1
+
+
+def test_status_dry_run_position_ignores_live_fill_basis(env):
+    state = _state(s1_side=-1, s1_qty=5)
+    state["s1"]["entry_price"] = 330.0
+    env.state_dry.write_text(json.dumps(state))
+    env.lock.write_text(str(os.getpid()))
+    env.events.write_text(
+        "2026-12-23T19:00:11-05:00 HEARTBEAT cycle ok mode=dry-run target_net=-5 ibkr=-5\n")
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:27:08-05:00,live,s1 SHORT 5,331.36,331.87,332.0,"
+        "0.13,False,-5,331.82,331.97,-0.61,1.30,Filled,-5,SLD 5 GLD\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,330.93,330.97,331.08,"
+        "0.11,False,0,0,0,0,-1,5,-5,-5.0,0.0,NOOP,,note\n")
+    s1 = env.client.get("/api/status").json()["positions"]["S1"]
+    assert s1["entry_price"] == pytest.approx(330.0)
+    assert s1["avg_cost"] == pytest.approx(330.0)
+    assert s1["unrealized_pnl"] == pytest.approx(-4.65)
+
+
+def test_status_live_override_requires_matching_signed_quantity(env):
+    state = _state(s1_side=-1, s1_qty=3)
+    state["s1"]["entry_price"] = 105.0
+    env.state_live.write_text(json.dumps(state))
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:00:00-05:00,live,s0 BUY 5,100,100,100.1,"
+        "0.1,False,5,100,100,0,1.30,Filled,5,BOT 5 GLD\n"
+        "2026-12-23T18:05:00-05:00,live,s0 SELL 3,110,109.9,110,"
+        "0.1,False,-3,110,110,0,1.30,Filled,2,SLD 3 GLD\n")
+    env.audit.write_text(
+        AUDIT_HEADER +
+        "2026-12-23T19:00:11-05:00,live,2026-12-23T18:00:00-05:00,105,104.9,105.1,"
+        "0.2,False,0,0,1,3,-1,3,2,2.0,0.0,NOOP,,note\n")
+    s1 = env.client.get("/api/status").json()["positions"]["S1"]
+    assert s1["target_net"] == -3
+    assert s1["entry_price"] == pytest.approx(105.0)
+    assert s1["avg_cost"] == pytest.approx(105.0)
+    assert s1["unrealized_pnl"] == pytest.approx(0.0)
+
+
+def test_live_metrics_marks_missing_or_partial_commission_incomplete():
+    audit = [{"timestamp_et": "2026-12-22T13:00:00-05:00", "mode": "live",
+              "close": "105", "spread": "0.2"}]
+    missing = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                "delta": "5", "fill_price": "100", "commission": ""}]
+    assert api.compute_live_metrics(missing, audit)["commission_complete"] is False
+
+    partial = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                "delta": "5", "fill_price": "100", "commission": "1.30",
+                "commission_complete": "False"}]
+    m = api.compute_live_metrics(partial, audit)
+    assert m["commission_complete"] is False
+    assert m["commissions"] == pytest.approx(1.30)
+
+    complete = [{"timestamp_et": "2026-12-22T10:00:00-05:00", "mode": "live",
+                 "delta": "5", "fill_price": "100", "commission": "1.30",
+                 "commission_complete": "True"}]
+    assert api.compute_live_metrics(complete, audit)["commission_complete"] is True
+
+
+def test_fills_csv_limit_price_backward_compat(env):
+    old_header = ("timestamp_et,mode,strategy_events,signal_bar_close,bid,ask,spread,"
+                  "is_delayed,delta,fill_price,slippage_vs_close,commission,status,"
+                  "ibkr_net_after,detail\n")
+    env.fills.write_text(
+        old_header +
+        "2026-12-23T18:27:08-05:00,live,s1 SHORT 5,331.36,331.87,332.0,0.13,False,-5,"
+        "331.97,-0.61,1.30,Filled,-5,legacy row\n")
+    rows = env.client.get("/api/logs").json()["fills"]
+    assert len(rows) == 1
+    assert rows[0].get("limit_price") is None
+    assert float(rows[0]["fill_price"]) == pytest.approx(331.97)
+
+    env.fills.write_text(
+        FILLS_HEADER +
+        "2026-12-23T18:27:08-05:00,live,s1 SHORT 5,331.36,331.87,332.0,0.13,False,-5,"
+        ",331.97,-0.61,1.30,Filled,-5,blank limit\n")
+    rows = env.client.get("/api/logs").json()["fills"]
+    assert rows[0]["limit_price"] == ""
+    assert api._f(rows[0]["limit_price"]) is None
 

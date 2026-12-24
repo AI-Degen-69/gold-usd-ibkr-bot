@@ -125,6 +125,25 @@ def _ref_price(action: str, quote: dict, signal_bar_close):
     return None
 
 
+def _exec_qty(fill) -> float:
+    ex = fill.execution
+    # ib_async v3 Execution uses shares; keep quantity fallback for older shapes.
+    v = getattr(ex, "shares", None)
+    if v is None:
+        v = getattr(ex, "quantity", None)
+    return float(v or 0)
+
+
+def _fill_commission(fill) -> float | None:
+    cr = getattr(fill, "commissionReport", None)
+    if cr is None:
+        return None
+    v = getattr(cr, "commissionAndFees", None)
+    if v is None:
+        v = getattr(cr, "commission", None)
+    return float(v) if v is not None else None
+
+
 def execute_delta(ib, contract, delta_qty: float, quote: dict,
                   account: str = config.ACCOUNT_ID, mode: str = "what_if",
                   signal_bar_close=None, wait_sec: int = 30) -> dict:
@@ -143,20 +162,25 @@ def execute_delta(ib, contract, delta_qty: float, quote: dict,
     if ref is None:
         raise ValueError("no reference price (bid/ask/last/signal close) to price order")
     order = build_marketable_limit_order(action, qty, bid=ref, ask=ref, account=account)
+    slip_sign = 1 if action == "BUY" else -1
     telemetry = {
         "mode": mode, "action": action, "qty": qty,
         "limit_price": float(order.lmtPrice),
         "signal_bar_close": signal_bar_close,
-        "slippage_vs_signal_close": (float(order.lmtPrice) - float(signal_bar_close)
+        # Adverse-signed for both preview and live fills: positive = worse.
+        "slippage_vs_signal_close": ((float(order.lmtPrice) - float(signal_bar_close)) * slip_sign
                                      if signal_bar_close is not None else None),
         "filled_qty": 0, "avg_fill_price": None, "commission": None,
+        "commission_complete": False,
     }
     if mode == "what_if":
         state = ib.whatIfOrder(contract, order)
+        what_if_comm = getattr(state, "commission", None)
         telemetry.update({
             "order_id": getattr(state, "orderId", getattr(order, "orderId", None)),
             "status": getattr(state, "status", "whatIf") or "whatIf",
-            "commission": getattr(state, "commission", None),
+            "commission": what_if_comm,
+            "commission_complete": what_if_comm is not None,
             "init_margin_change": getattr(state, "initMarginChange", None),
             "maint_margin_change": getattr(state, "maintMarginChange", None),
             "equity_with_loan_change": getattr(state, "equityWithLoanChange", None),
@@ -175,20 +199,33 @@ def execute_delta(ib, contract, delta_qty: float, quote: dict,
         ib.sleep(2)
         status = getattr(trade.orderStatus, "status", status)
         filled = float(getattr(trade.orderStatus, "filled", filled) or filled)
+    # execDetails and commissionReport arrive asynchronously; wait briefly.
     fills = getattr(trade, "fills", []) or []
+    for _ in range(10):
+        if fills and all(_fill_commission(f) is not None for f in fills):
+            break
+        ib.sleep(0.5)
+        fills = getattr(trade, "fills", []) or []
     if fills:
-        fq = sum(float(f.execution.quantity) for f in fills)
-        telemetry["avg_fill_price"] = (sum(float(f.execution.price) * float(f.execution.quantity)
-                                           for f in fills) / fq if fq else None)
-        telemetry["commission"] = sum(float(f.commissionReport.commission) for f in fills
-                                       if getattr(f, "commissionReport", None) is not None)
+        fq = sum(_exec_qty(f) for f in fills)
+        telemetry["avg_fill_price"] = (
+            sum(float(f.execution.price) * _exec_qty(f) for f in fills) / fq
+            if fq else getattr(trade.orderStatus, "avgFillPrice", None) or None)
+        comms = [_fill_commission(f) for f in fills]
+        telemetry["commission"] = (sum(c for c in comms if c is not None)
+                                    if any(c is not None for c in comms) else None)
+        telemetry["commission_complete"] = all(c is not None for c in comms)
         filled = fq or filled
     else:
         telemetry["avg_fill_price"] = getattr(trade.orderStatus, "avgFillPrice", None) or None
+        telemetry["commission_complete"] = True
+    # Refresh order state after the async wait so status matches the fills.
+    status = getattr(trade.orderStatus, "status", status) or status
+    filled = max(filled, float(getattr(trade.orderStatus, "filled", 0) or 0))
     if telemetry["avg_fill_price"] is not None and signal_bar_close is not None:
         # Adverse-signed slippage vs signal close: positive = worse than signal close.
         telemetry["slippage_vs_signal_close"] = (
-            telemetry["avg_fill_price"] - float(signal_bar_close)) * (1 if action == "BUY" else -1)
+            telemetry["avg_fill_price"] - float(signal_bar_close)) * slip_sign
     telemetry.update({"order_id": getattr(order, "orderId", None),
                       "status": status, "filled_qty": filled})
     return telemetry

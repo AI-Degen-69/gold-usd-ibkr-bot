@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { Activity, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
 
 import { DataTable, type Column } from './components/DataTable'
 import { Kpi } from './components/Kpi'
@@ -32,6 +32,10 @@ const px = (v: number | string | null | undefined, digits = 2) => {
   const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
   return Number.isFinite(n) ? n.toFixed(digits) : '—'
 }
+const usdPx = (v: number | string | null | undefined, digits = 2) => {
+  const s = px(v, digits)
+  return s === '—' ? s : `$${s}`
+}
 const tickUsd = (n: number) => {
   if (Math.abs(n) < 1e-9) return '$0'
   const abs = Math.abs(n)
@@ -46,6 +50,25 @@ const tickPct = (n: number) => {
 const pctStr = (v: number | null | undefined) =>
   v === null || v === undefined || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 const clock = (iso: string | null | undefined) => (iso ? iso.replace('T', ' ').slice(0, 19) : '—')
+const timeOnly = (iso: string | null | undefined) => {
+  const c = clock(iso)
+  return c === '—' ? c : c.slice(11, 19)
+}
+/** HH:MM:SS in Israel time, no date. */
+const israelTime = (iso: string | null | undefined) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Jerusalem',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+}
+/** ET calendar day for audit pagination (timestamp_et is already ET). */
+const auditDayOf = (r: Record<string, string>) => (r.timestamp_et || r.bar_time_et || '').slice(0, 10)
 /** HH:MM in the browser's local timezone (e.g. 21:40 IST), for the alive check. */
 const localHM = (iso: string | null | undefined) => {
   if (!iso) return '—'
@@ -56,6 +79,15 @@ const localHM = (iso: string | null | undefined) => {
 }
 const pfStr = (pack: { profit_factor: number | null; profit_factor_inf: boolean }) =>
   pack.profit_factor_inf ? '∞' : pack.profit_factor === null ? '—' : pack.profit_factor.toFixed(2)
+/** Backend slippage is adverse-signed (positive = worse); flip to trader view. */
+const traderSlip = (v: number | string | null | undefined) => {
+  const n = typeof v === 'number' ? v : v === null || v === undefined || v === '' ? NaN : Number(v)
+  return Number.isFinite(n) ? -n : null
+}
+const slipText = (friendly: number) =>
+  `${friendly > 0 ? '+' : friendly < 0 ? '−' : ''}$${Math.abs(friendly).toFixed(2)}`
+const slipTone = (friendly: number) => (friendly > 0 ? 'text-emerald-400' : friendly < 0 ? 'text-risk' : undefined)
+const orderText = (order: string | null | undefined) => (!order || order === 'NOOP' ? '—' : order)
 
 const RETURN_BASE_USD = 10_000
 const SERIES_COLORS = {
@@ -83,7 +115,7 @@ function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }
     <span className={cx('caps tnum inline-flex h-8 items-center gap-2 rounded-full border px-3.5 text-[11px] tracking-[0.18em]', tone)}>
       <span aria-hidden="true" className={cx('size-2 rounded-full', dot)} />
       {label}
-      {mode !== 'stopped' && pid ? <span className="opacity-75">· PID {pid}</span> : null}
+      {mode !== 'stopped' && pid ? <span className="opacity-75">· PID: {pid}</span> : null}
     </span>
   )
 }
@@ -97,8 +129,35 @@ function KillSwitchBadge({ active }: { active: boolean }) {
       )}
     >
       <OctagonAlert className="size-3.5" strokeWidth={2} aria-hidden="true" />
-      KILL_SWITCH · {active ? 'PAUSED' : 'OFF'}
+      KILL_SWITCH: {active ? 'PAUSED' : 'OFF'}
     </span>
+  )
+}
+
+function DayPager({ days, selected, onChange }: { days: string[]; selected: string; onChange: (day: string) => void }) {
+  const index = days.indexOf(selected)
+  return (
+    <div className="caps tnum mb-4 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-muted">
+      <button
+        type="button"
+        disabled={index <= 0}
+        onClick={() => onChange(days[index - 1] ?? selected)}
+        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <ChevronLeft className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        Newer
+      </button>
+      <span>DATE: {selected || '—'}</span>
+      <button
+        type="button"
+        disabled={index < 0 || index >= days.length - 1}
+        onClick={() => onChange(days[index + 1] ?? selected)}
+        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-[3px] border border-line px-2.5 transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Older
+        <ChevronRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </div>
   )
 }
 
@@ -132,6 +191,8 @@ function Dashboard() {
   const [flattenConfirm, setFlattenConfirm] = useState('')
   const [flattenResult, setFlattenResult] = useState<FlattenResult | null>(null)
   const [logTab, setLogTab] = useState<LogTab>('Fills')
+  const [fillsDay, setFillsDay] = useState<string | null>(null)
+  const [auditDay, setAuditDay] = useState<string | null>(null)
   const [chartView, setChartView] = useState<ChartView>('Simulation')
   const firstLoad = useRef(true)
 
@@ -269,6 +330,7 @@ function Dashboard() {
   const kpiNet = live?.net_pnl ?? 0
   const kpiRealized = live?.realized_pnl ?? 0
   const kpiUnrealized = live?.unrealized_pnl ?? 0
+  const feesIncomplete = live?.commission_complete === false
   const kpiTarget = status?.target_net ?? 0
   const ibkrNow = status?.latest_audit?.current_ibkr_qty ?? null
 
@@ -305,7 +367,7 @@ function Dashboard() {
       }
       if (sim && sim.available) {
         out.push({
-          name: 'Sim · Combined',
+          name: 'Sim. · Combined',
           color: SERIES_COLORS.combined,
           points: sim.strategies.Combined.equity_curve.map((p) => ({ t: p.t, v: (p.equity / RETURN_BASE_USD) * 100 })),
         })
@@ -340,7 +402,7 @@ function Dashboard() {
       ]
       if (sim && sim.available && sim.live_window?.strategies.Combined?.length) {
         out.push({
-          name: 'Sim (live window)',
+          name: 'Sim. (live window)',
           color: SERIES_COLORS.combined,
           dashed: true,
           points: sim.live_window.strategies.Combined.map((p) => ({ t: p.t, v: p.equity })),
@@ -358,51 +420,141 @@ function Dashboard() {
   const positionColumns: Column<{ name: string } & Position>[] = [
     { key: 'name', label: 'Strategy', width: '80px', cell: (r) => <span className="font-mono text-[13px]">{r.name}</span> },
     { key: 'side', label: 'Side', width: '100px', cell: (r) => <PositionCell p={r} /> },
-    { key: 'qty', label: 'Qty', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
-    { key: 'entry', label: 'Entry', align: 'right', width: '1fr', cell: (r) => px(r.entry_price) },
-    { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => px(r.sl_price) },
-    { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => px(r.tp_price) },
+    { key: 'qty', label: 'Qty.', align: 'right', width: '60px', cell: (r) => r.qty || '—' },
+    {
+      key: 'avg_cost',
+      label: 'Avg cost',
+      title: 'Live fill cost when matched (includes entry commission), else strategy entry',
+      align: 'right',
+      width: '1fr',
+      cell: (r) => usdPx(r.avg_cost ?? r.entry_price),
+    },
+    { key: 'sl', label: 'Stop loss', align: 'right', width: '1fr', cell: (r) => usdPx(r.sl_price) },
+    { key: 'tp', label: 'Take profit', align: 'right', width: '1fr', cell: (r) => usdPx(r.tp_price) },
     {
       key: 'unrealized',
       label: 'Unrealized P&L',
       align: 'right',
       width: 'minmax(128px,1fr)',
       cell: (r) => {
-        if (!r.qty || !r.side_int || r.entry_price === null || markPrice === null) return '—'
-        const pnl = (markPrice - r.entry_price) * r.qty * r.side_int
+        let pnl = r.unrealized_pnl
+        if (pnl === null || pnl === undefined) {
+          if (!r.qty || !r.side_int || r.entry_price === null || markPrice === null) return '—'
+          pnl = (markPrice - r.entry_price) * r.qty * r.side_int
+        }
         return <span className={cx(pnl < 0 && 'text-risk')}>{signedUsd(pnl)}</span>
       },
     },
   ]
 
   const fillColumns: Column<Record<string, string>>[] = [
-    { key: 'timestamp_et', label: 'Time (ET)', width: 'minmax(170px,1.1fr)', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
-    { key: 'mode', label: 'Mode', width: '90px', cell: (r) => <span className="caps text-[10.5px]">{r.mode}</span> },
-    { key: 'delta', label: 'Delta', align: 'right', width: '70px', cell: (r) => r.delta || '—' },
-    { key: 'fill_price', label: 'Fill', align: 'right', width: '90px', cell: (r) => px(r.fill_price) },
-    { key: 'slippage_vs_close', label: 'Slip', align: 'right', width: '80px', cell: (r) => px(r.slippage_vs_close, 3) },
-    { key: 'commission', label: 'Comm', align: 'right', width: '70px', cell: (r) => px(r.commission) },
-    { key: 'status', label: 'Status', width: 'minmax(120px,1fr)', cell: (r) => r.status || '—' },
+    {
+      key: 'timestamp_et',
+      label: 'Time (IL)',
+      width: 'minmax(120px,1.15fr)',
+      sort: (r) => r.timestamp_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{israelTime(r.timestamp_et)}</span>,
+    },
+    {
+      key: 'side',
+      label: 'Side',
+      width: 'minmax(70px,0.65fr)',
+      cell: (r) => {
+        const n = Number(r.delta)
+        if (!r.delta || !Number.isFinite(n) || n === 0) return '—'
+        return <span className={cx('caps text-[10.5px]', n < 0 ? 'text-risk' : 'text-emerald-400')}>{n < 0 ? 'SELL' : 'BUY'}</span>
+      },
+    },
+    {
+      key: 'qty',
+      label: 'Qty.',
+      align: 'right',
+      width: 'minmax(65px,0.55fr)',
+      cell: (r) => {
+        const n = Number(r.delta)
+        return r.delta && Number.isFinite(n) ? Math.abs(Math.round(n)) : '—'
+      },
+    },
+    {
+      key: 'signal_bar_close',
+      label: 'Signal Px',
+      align: 'right',
+      width: 'minmax(100px,0.9fr)',
+      cell: (r) => usdPx(r.signal_bar_close),
+    },
+    {
+      key: 'limit_price',
+      label: 'Limit Px',
+      align: 'right',
+      width: 'minmax(100px,0.9fr)',
+      cell: (r) => usdPx(r.limit_price),
+    },
+    {
+      key: 'slippage_vs_close',
+      label: 'Slip',
+      title: 'Slip vs Signal Px (trader view: + improvement, − adverse)',
+      align: 'right',
+      width: 'minmax(84px,0.75fr)',
+      cell: (r) => {
+        const s = traderSlip(r.slippage_vs_close)
+        return s === null ? '—' : <span className={slipTone(s)}>{slipText(s)}</span>
+      },
+    },
+    { key: 'fill_price', label: 'Fill Px', align: 'right', width: 'minmax(100px,0.9fr)', cell: (r) => usdPx(r.fill_price) },
+    { key: 'commission', label: 'Comm.', align: 'right', width: 'minmax(76px,0.7fr)', cell: (r) => usdPx(r.commission) },
+    { key: 'status', label: 'Status', width: 'minmax(110px,1fr)', cell: (r) => r.status || '—' },
+    { key: 'mode', label: 'Mode', width: 'minmax(70px,0.7fr)', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
   const auditColumns: Column<Record<string, string>>[] = [
-    { key: 'timestamp_et', label: 'Time (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.timestamp_et)}</span> },
-    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => r.mode || '—' },
-    { key: 'bar_time_et', label: 'Bar (ET)', width: '190px', cell: (r) => <span className="text-[12.5px]">{clock(r.bar_time_et)}</span> },
-    { key: 'close', label: 'Close', align: 'right', width: '80px', cell: (r) => px(r.close) },
-    { key: 'bid', label: 'Bid', align: 'right', width: '80px', cell: (r) => px(r.bid) },
-    { key: 'ask', label: 'Ask', align: 'right', width: '80px', cell: (r) => px(r.ask) },
-    { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => px(r.spread, 3) },
-    { key: 's0_signal', label: 'S0 sig', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
-    { key: 's1_signal', label: 'S1 sig', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
-    { key: 'target_net', label: 'Target', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
-    { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{r.hypothetical_order || '—'}</span> },
+    {
+      key: 'timestamp_et',
+      label: 'Time (IL)',
+      width: '110px',
+      sort: (r) => r.timestamp_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{israelTime(r.timestamp_et)}</span>,
+    },
+    {
+      key: 'bar_time_et',
+      label: 'Bar (ET)',
+      width: '110px',
+      sort: (r) => r.bar_time_et ?? '',
+      cell: (r) => <span className="text-[12.5px]">{timeOnly(r.bar_time_et)}</span>,
+    },
+    { key: 'close', label: 'Close', align: 'right', width: '84px', cell: (r) => usdPx(r.close) },
+    { key: 'bid', label: 'Bid', align: 'right', width: '84px', cell: (r) => usdPx(r.bid) },
+    { key: 'ask', label: 'Ask', align: 'right', width: '84px', cell: (r) => usdPx(r.ask) },
+    { key: 'spread', label: 'Spread', align: 'right', width: '80px', cell: (r) => usdPx(r.spread, 2) },
+    { key: 's0_signal', label: 'S0 sig.', align: 'right', width: '64px', cell: (r) => r.s0_signal ?? '—' },
+    { key: 's1_signal', label: 'S1 sig.', align: 'right', width: '64px', cell: (r) => r.s1_signal ?? '—' },
+    { key: 'target_net', label: 'Position', align: 'right', width: '68px', cell: (r) => r.target_net ?? '—' },
+    { key: 'hypothetical_order', label: 'Order', width: 'minmax(180px,1fr)', cell: (r) => <span className="text-[12.5px] text-muted">{orderText(r.hypothetical_order)}</span> },
+    { key: 'mode', label: 'Mode', width: '80px', cell: (r) => <span className="caps text-[10.5px]">{r.mode || '—'}</span> },
   ]
 
+  const fillsDays = useMemo(
+    () => Array.from(new Set((logs?.fills ?? []).map(auditDayOf).filter(Boolean))).sort().reverse(),
+    [logs?.fills],
+  )
+  const selectedFillsDay = fillsDay && fillsDays.includes(fillsDay) ? fillsDay : (fillsDays[0] ?? '')
+  const fillsDayRows = useMemo(
+    () => (logs?.fills ?? []).filter((r) => auditDayOf(r) === selectedFillsDay),
+    [logs?.fills, selectedFillsDay],
+  )
+  const auditDays = useMemo(
+    () => Array.from(new Set((logs?.audit ?? []).map(auditDayOf).filter(Boolean))).sort().reverse(),
+    [logs?.audit],
+  )
+  const selectedAuditDay = auditDay && auditDays.includes(auditDay) ? auditDay : (auditDays[0] ?? '')
+  const auditDayRows = useMemo(
+    () => (logs?.audit ?? []).filter((r) => auditDayOf(r) === selectedAuditDay),
+    [logs?.audit, selectedAuditDay],
+  )
+
   const latestAudit = status?.latest_audit
-  const gldBid = px(latestAudit?.bid)
-  const gldAsk = px(latestAudit?.ask)
-  const gldSpread = px(latestAudit?.spread, 3)
+  const gldBid = usdPx(latestAudit?.bid)
+  const gldAsk = usdPx(latestAudit?.ask)
+  const gldSpread = usdPx(latestAudit?.spread, 2)
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg text-fg">
@@ -442,30 +594,27 @@ function Dashboard() {
                 : `Last H1 bar ${clock(status?.last_processed_bar_time)}`
             }
           >
-            Alive check <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
+            Alive check: <span className="text-fg">{localHM(status?.liveness?.timestamp)}</span>{' '}
             <span aria-hidden="true" className="text-faint">
               ·
             </span>{' '}
             {status?.running && status?.liveness?.connected === false ? (
-              <span className="text-risk">TWS reconnecting</span>
+              <span className="text-risk">TWS: reconnecting</span>
             ) : status?.running && status?.liveness ? (
               <>
                 <span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-emerald-400 align-middle" />
-                TWS OK
+                TWS: OK
               </>
             ) : (
-              <span className="text-faint">TWS —</span>
+              <span className="text-faint">TWS: —</span>
             )}
           </span>
           <span>
-            GLD quote{' '}
-            <span className="text-fg">
-              bid {gldBid} / ask {gldAsk}
-            </span>{' '}
-            <span className="text-faint">·</span> spread <span className="text-fg">{gldSpread}</span>
+            BID: <span className="text-fg">{gldBid}</span> / ASK: <span className="text-fg">{gldAsk}</span>{' '}
+            <span className="text-faint">·</span> SPREAD: <span className="text-fg">{gldSpread}</span>
           </span>
           <span className="ml-auto hidden sm:inline">
-            State <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
+            State: <span className="text-fg">{status?.state_source ?? 'state.json'}</span>
           </span>
         </section>
 
@@ -531,7 +680,7 @@ function Dashboard() {
               label="Net live P&L"
               value={kpiNet}
               format={moneyValue}
-              note={`${live?.fill_count ?? 0} live fills`}
+              note={`FILLS: ${live?.fill_count ?? 0} · COMM: ${usd(live?.commissions ?? 0)}${feesIncomplete ? ' (PARTIAL)' : ''}`}
               alert={kpiNet < 0}
               delay={80}
             />
@@ -540,7 +689,7 @@ function Dashboard() {
               label="Realized P&L"
               value={kpiRealized}
               format={moneyValue}
-              note={`comm ${usd(live?.commissions ?? 0)}`}
+              note={`CLOSED: ${live?.closed_trades ?? 0}${feesIncomplete ? ' · FEES INCOMPLETE' : ''}`}
               alert={kpiRealized < 0}
               delay={140}
             />
@@ -549,23 +698,23 @@ function Dashboard() {
               label="Unrealized P&L"
               value={kpiUnrealized}
               format={moneyValue}
-              note={live && live.open_qty ? `open ${live.open_qty} @ ${px(live.avg_cost)}` : 'flat'}
+              note={live && live.open_qty ? `OPEN: ${live.open_qty} @ ${usdPx(live.avg_cost)}${feesIncomplete ? ' (EST.)' : ''}` : 'FLAT'}
               alert={kpiUnrealized < 0}
               delay={200}
             />
             <Kpi
-              label="Open net shares (target)"
+              label="Position"
               value={kpiTarget}
               format={(n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(Math.round(n))}`}
-              note={`IBKR ${ibkrNow === null || ibkrNow === undefined ? '—' : ibkrNow}`}
+              note={`IBKR: ${ibkrNow === null || ibkrNow === undefined ? '—' : ibkrNow}`}
               alert={ibkrNow !== null && ibkrNow !== undefined && Number(ibkrNow) !== kpiTarget}
               delay={260}
             />
             <Kpi
-              label="Sim baseline · Combined"
+              label="Sim. baseline · Combined"
               value={combined?.summary.net_pnl ?? 0}
               format={moneyValue}
-              note={combined ? `${combined.summary.trades} trades · PF ${pfStr(combined.summary)}` : 'no replay data'}
+              note={combined ? `TRADES: ${combined.summary.trades} · PF: ${pfStr(combined.summary)}` : 'NO REPLAY DATA'}
               alert={(combined?.summary.net_pnl ?? 0) < 0}
               delay={320}
             />
@@ -582,7 +731,7 @@ function Dashboard() {
                   : chartView === '% Return'
                     ? `normalized % return ($${(RETURN_BASE_USD / 1000).toFixed(0)}k base)`
                     : chartView === 'Live'
-                      ? 'live fills only'
+                      ? `live fills only${feesIncomplete ? ' · fees incomplete' : ''}`
                       : sim && sim.available
                         ? `${sim.bars} H1 bars`
                         : ''
@@ -617,17 +766,31 @@ function Dashboard() {
                 ))}
                 {(chartView === 'Benchmarks' || chartView === '% Return') && (
                   <span className="caps tnum ml-auto text-[10.5px] text-muted">
-                    GLD {pctStr(bench?.gld.pct_return)} · SPY {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
+                    GLD: {pctStr(bench?.gld.pct_return)} · SPY: {bench?.spy.available ? pctStr(bench?.spy.pct_return) : 'offline'}
                   </span>
                 )}
               </div>
+              {chartView === 'Live' && live && live.fill_count > 0 && (
+                <p className="caps tnum mt-4 border-t border-line pt-3 text-[10.5px] text-muted">
+                  EXECUTION: AVG. SLIP:{' '}
+                  {live.avg_slippage === null ? (
+                    '—'
+                  ) : (
+                    <span className={slipTone(-live.avg_slippage)}>{slipText(-live.avg_slippage)}</span>
+                  )}{' '}
+                  <span className="text-faint">·</span> AVG. SPREAD:{' '}
+                  {live.avg_spread === null ? '—' : `$${live.avg_spread.toFixed(2)}`}{' '}
+                  <span className="text-faint">·</span> IBKR COMM.: {usd(live.commissions)}
+                  {feesIncomplete ? ' (INCOMPLETE)' : ''}
+                </p>
+              )}
 
               <div className="mt-8 grid gap-x-10 gap-y-6 border-t border-line pt-6 lg:grid-cols-2">
                 <div>
                   <h3 className="caps text-[10.5px] text-muted">Simulation · replay on GLD H1</h3>
                   {sim && sim.available ? (
                     <div className="mt-3 grid grid-cols-[80px_repeat(5,1fr)] gap-x-3 gap-y-2 font-mono text-[13px]">
-                      <span className="caps text-[10px] text-muted">Strat</span>
+                      <span className="caps text-[10px] text-muted">Strat.</span>
                       <span className="caps text-right text-[10px] text-muted">Trades</span>
                       <span className="caps text-right text-[10px] text-muted">Win</span>
                       <span className="caps text-right text-[10px] text-muted">PF</span>
@@ -675,12 +838,6 @@ function Dashboard() {
                     </span>
                     <span className="text-right text-[12px] text-muted">H1 cache</span>
                   </div>
-                  {live && live.fill_count > 0 && (
-                    <p className="mt-3 font-mono text-[12px] text-muted">
-                      Live fees: avg slip {live.avg_slippage === null ? '—' : live.avg_slippage.toFixed(3)} · avg spread{' '}
-                      {live.avg_spread === null ? '—' : live.avg_spread.toFixed(3)} · comm {usd(live.commissions)}
-                    </p>
-                  )}
                 </div>
               </div>
             </Panel>
@@ -691,7 +848,7 @@ function Dashboard() {
             <Panel
               id="positions"
               title="Open positions"
-              meta={`${status?.state_source ?? 'state.json'} · target net ${kpiTarget > 0 ? '+' : ''}${kpiTarget}`}
+              meta={`NET POSITION: ${kpiTarget > 0 ? '+' : ''}${kpiTarget}`}
             >
               <div className="mt-6">
                 <DataTable
@@ -710,13 +867,6 @@ function Dashboard() {
                   enterDelay={0}
                 />
               </div>
-              {status?.latest_audit && (
-                <p className="caps tnum mt-4 text-[10.5px] text-muted">
-                  Last bar {clock(status.latest_audit.bar_time_et)} · close {px(status.latest_audit.close)} · S0 sig{' '}
-                  {status.latest_audit.s0_signal ?? '—'} · S1 sig {status.latest_audit.s1_signal ?? '—'} · order{' '}
-                  {status.latest_audit.hypothetical_order || '—'}
-                </p>
-              )}
             </Panel>
           </div>
 
@@ -725,31 +875,41 @@ function Dashboard() {
             <Panel
               id="activity"
               title="Activity"
-              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `${logs?.fills.length ?? 0} rows` : `${logs?.audit.length ?? 0} rows`}
-              actions={<TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />}
+              meta={logTab === 'Daemon log' ? logs?.daemon.file ?? 'no log' : logTab === 'Fills' ? `Showing ${fillsDayRows.length} / ${logs?.fills.length ?? 0} Rows` : `Showing ${auditDayRows.length} / ${logs?.audit.length ?? 0} Rows`}
             >
-              <div className="mt-6">
+              <div className="mt-4">
+                <TextTabs variant="caps" label="Activity view" options={['Fills', 'Audit', 'Daemon log'] as const} value={logTab} onChange={setLogTab} />
+              </div>
+              <div className="mt-5">
                 {logTab === 'Fills' && (
-                  <DataTable
-                    label="Fills"
-                    columns={fillColumns}
-                    rows={logs?.fills ?? []}
-                    rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
-                    minWidth={780}
-                    enterDelay={0}
-                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
-                  />
+                  <>
+                    <DayPager days={fillsDays} selected={selectedFillsDay} onChange={setFillsDay} />
+                    <DataTable
+                      label="Fills, selected ET day"
+                      columns={fillColumns}
+                      rows={fillsDayRows}
+                      defaultSort={{ key: 'timestamp_et', dir: -1 }}
+                      rowKey={(r) => `${r.timestamp_et}-${r.delta}-${r.fill_price}`}
+                      minWidth={1080}
+                      enterDelay={0}
+                      empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No fills logged yet.</p>}
+                    />
+                  </>
                 )}
                 {logTab === 'Audit' && (
-                  <DataTable
-                    label="Audit log, last 50 rows"
-                    columns={auditColumns}
-                    rows={logs?.audit ?? []}
-                    rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
-                    minWidth={1180}
-                    enterDelay={0}
-                    empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No audit rows yet.</p>}
-                  />
+                  <>
+                    <DayPager days={auditDays} selected={selectedAuditDay} onChange={setAuditDay} />
+                    <DataTable
+                      label="Audit log, selected ET day"
+                      columns={auditColumns}
+                      rows={auditDayRows}
+                      defaultSort={{ key: 'timestamp_et', dir: -1 }}
+                      rowKey={(r) => `${r.timestamp_et}-${r.bar_time_et}`}
+                      minWidth={1180}
+                      enterDelay={0}
+                      empty={<p className="py-8 text-center font-mono text-[13px] text-muted">No audit rows yet.</p>}
+                    />
+                  </>
                 )}
                 {logTab === 'Daemon log' && (
                   <pre className="scroll-thin max-h-[380px] overflow-auto rounded-[3px] border border-line-soft bg-bg/60 p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-muted">
@@ -818,7 +978,7 @@ function Dashboard() {
                     <>
                       <span className="caps text-[10px] text-muted">Quote</span>
                       <span className="tnum text-muted">
-                        bid {px(flattenPreview.quote.bid)} / ask {px(flattenPreview.quote.ask)}
+                        BID: {usdPx(flattenPreview.quote.bid)} / ASK: {usdPx(flattenPreview.quote.ask)}
                         {flattenPreview.quote.is_delayed ? ' · delayed' : ''}
                       </span>
                     </>

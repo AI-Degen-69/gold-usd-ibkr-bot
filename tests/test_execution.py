@@ -133,6 +133,66 @@ def test_execute_delta_what_if_preview():
     assert float(ib.orders[0][1].lmtPrice) == 329.25
 
 
+def test_execute_delta_what_if_sell_preview_slippage_adverse_signed():
+    ib = FakeWhatIfIB()
+    contract = SimpleNamespace(symbol="GLD")
+    quote = {"bid": 100.0, "ask": 100.1, "last": 100.0}
+    t = execute_delta(ib, contract, -1, quote, mode="what_if", signal_bar_close=100.0)
+    # SELL limit 99.95 below signal 100 is adverse (positive), same as live rows.
+    assert t["action"] == "SELL" and t["limit_price"] == 99.95
+    assert t["slippage_vs_signal_close"] == pytest.approx(0.05)
+
+
+def test_execute_delta_marks_missing_commission_incomplete():
+    ib = FakeLiveIB(filled=True, commission_delay=20)
+    contract = SimpleNamespace(symbol="GLD")
+    quote = {"bid": 329.0, "ask": 329.2, "last": 329.1}
+    t = execute_delta(ib, contract, 2, quote, mode="live", signal_bar_close=328.5)
+    assert t["status"] == "Filled" and t["filled_qty"] == 2
+    assert t["commission"] is None
+    assert t["commission_complete"] is False
+
+
+def test_execute_delta_refreshes_status_after_async_wait():
+    class LateFillIB:
+        def __init__(self):
+            self.calls = 0
+
+        def placeOrder(self, contract, order):
+            order.orderId = 7
+            execution = SimpleNamespace(price=order.lmtPrice, shares=2)
+            self.trade = SimpleNamespace(
+                order=order,
+                fills=[SimpleNamespace(execution=execution, commissionReport=None)],
+                orderStatus=SimpleNamespace(status="Submitted", filled=0.0,
+                                            avgFillPrice=0.0),
+            )
+            return self.trade
+
+        def cancelOrder(self, order):
+            pass
+
+        def sleep(self, _):
+            self.calls += 1
+            if self.calls == 3:
+                self.trade.orderStatus.status = "Filled"
+                self.trade.orderStatus.filled = 2.0
+                self.trade.orderStatus.avgFillPrice = self.trade.order.lmtPrice
+                execution = SimpleNamespace(price=self.trade.order.lmtPrice, shares=2)
+                self.trade.fills = [SimpleNamespace(
+                    execution=execution,
+                    commissionReport=SimpleNamespace(commissionAndFees=1.30))]
+
+    ib = LateFillIB()
+    contract = SimpleNamespace(symbol="GLD")
+    quote = {"bid": 329.0, "ask": 329.2, "last": 329.1}
+    t = execute_delta(ib, contract, 2, quote, mode="live",
+                      signal_bar_close=328.5, wait_sec=1)
+    assert t["status"] == "Filled" and t["filled_qty"] == 2
+    assert t["commission"] == pytest.approx(1.30)
+    assert t["commission_complete"] is True
+
+
 def test_execute_delta_what_if_exit_fallback_ref():
     ib = FakeWhatIfIB()
     contract = SimpleNamespace(symbol="GLD")
@@ -142,30 +202,40 @@ def test_execute_delta_what_if_exit_fallback_ref():
 
 
 class FakeLiveIB:
-    def __init__(self, filled=True):
+    def __init__(self, filled=True, commission_delay=0):
         self.cancelled = []
         self.placed = []
         self._filled = filled
+        self.commission_delay = commission_delay
 
     def placeOrder(self, contract, order):
         self.placed.append(order)
         order.orderId = 42
         if self._filled:
             status, filled_qty, avg = "Filled", float(order.totalQuantity), order.lmtPrice
-            fills = [SimpleNamespace(
-                execution=SimpleNamespace(price=order.lmtPrice, quantity=filled_qty),
-                commissionReport=SimpleNamespace(commission=1.30))]
+            self._exec = SimpleNamespace(price=order.lmtPrice, shares=filled_qty)
+            self._report = SimpleNamespace(commissionAndFees=1.30)
+            self._pending = self.commission_delay
+            fills = ([SimpleNamespace(execution=self._exec, commissionReport=None)]
+                     if self.commission_delay else self._make_fills())
         else:
             status, filled_qty, avg, fills = "Submitted", 0.0, 0.0, []
-        return SimpleNamespace(order=order, fills=fills,
-                               orderStatus=SimpleNamespace(status=status, filled=filled_qty,
-                                                           avgFillPrice=avg))
+        self.trade = SimpleNamespace(order=order, fills=fills,
+                                     orderStatus=SimpleNamespace(status=status, filled=filled_qty,
+                                                                 avgFillPrice=avg))
+        return self.trade
+
+    def _make_fills(self):
+        return [SimpleNamespace(execution=self._exec, commissionReport=self._report)]
 
     def cancelOrder(self, order):
         self.cancelled.append(order)
 
     def sleep(self, _):
-        pass
+        if getattr(self, "_pending", 0):
+            self._pending -= 1
+            if self._pending == 0:
+                self.trade.fills = self._make_fills()
 
 
 def test_execute_delta_live_fill_telemetry_fake():
@@ -178,6 +248,36 @@ def test_execute_delta_live_fill_telemetry_fake():
     assert t["commission"] == pytest.approx(1.30)
     assert t["slippage_vs_signal_close"] == pytest.approx(329.25 - 328.5)
     assert ib.cancelled == []
+
+
+def test_execute_delta_waits_for_async_commission_report_fake():
+    ib = FakeLiveIB(filled=True, commission_delay=3)
+    contract = SimpleNamespace(symbol="GLD")
+    quote = {"bid": 331.87, "ask": 332.0, "last": 331.97}
+    t = execute_delta(ib, contract, -5, quote, mode="live", signal_bar_close=331.36)
+    assert t["status"] == "Filled" and t["filled_qty"] == 5
+    assert t["avg_fill_price"] == pytest.approx(331.82)
+    assert t["commission"] == pytest.approx(1.30)
+
+
+def test_execute_delta_live_sld_5_gld_golden_fill():
+    ib = FakeLiveIB(filled=True)
+    contract = SimpleNamespace(symbol="GLD")
+    quote = {"bid": 331.87, "ask": 332.0, "last": 331.97}
+    # Simulate the real SLD 5 GLD @ 331.97 fill vs the 331.36 signal close.
+    orig_place = ib.placeOrder
+
+    def place(contract_, order):
+        trade = orig_place(contract_, order)
+        ib._exec.price = 331.97
+        trade.fills = [SimpleNamespace(execution=ib._exec, commissionReport=ib._report)]
+        return trade
+    ib.placeOrder = place
+    t = execute_delta(ib, contract, -5, quote, mode="live", signal_bar_close=331.36)
+    assert t["action"] == "SELL" and t["filled_qty"] == 5
+    assert t["avg_fill_price"] == pytest.approx(331.97)
+    assert t["commission"] == pytest.approx(1.30)
+    assert t["slippage_vs_signal_close"] == pytest.approx(-0.61)
 
 
 def test_execute_delta_live_cancels_unfilled_remainder_fake():
