@@ -207,7 +207,7 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
                 ? { text: metric.unit === '$' ? 'BELOW 0' : 'BELOW 0%', cls: 'border-line text-risk/90' }
                 : { text: 'AT 0', cls: 'border-line text-fg' }
     return (
-      <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 @sm:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0">
           <div className="font-mono text-[12.5px] text-fg">{metric.label}</div>
           <div className="mt-0.5 font-mono text-[11px] text-faint">{metric.sublabel}</div>
@@ -219,7 +219,7 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
             </div>
           ) : null}
         </div>
-        <div className="flex flex-col items-start gap-1 @sm:items-end">
+        <div className="flex flex-col items-start gap-1 sm:items-end">
           <div className="flex items-center gap-2">
             <span className="tnum font-mono text-[14px] font-medium text-fg">{fmtSigned(val, metric.unit)}</span>
             <span className={cx('caps rounded-full border px-2 py-0.5 text-[9.5px] tracking-[0.14em]', badge.cls)}>
@@ -236,7 +236,7 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
 
   if (metric.kind === 'streak') {
     return (
-      <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 @sm:grid-cols-[minmax(0,1fr)_minmax(150px,190px)]">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 sm:grid-cols-[minmax(0,1fr)_minmax(150px,190px)]">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-[12.5px] text-fg">{metric.label}</span>
@@ -260,12 +260,12 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
   }
 
   return (
-    <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 @sm:grid-cols-[minmax(0,1fr)_auto]">
+    <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
       <div className="min-w-0">
         <div className="font-mono text-[12.5px] text-fg">{metric.label}</div>
         <div className="mt-0.5 font-mono text-[11px] text-faint">{metric.sublabel}</div>
       </div>
-      <div className="flex flex-col items-start gap-1 @sm:items-end">
+      <div className="flex flex-col items-start gap-1 sm:items-end">
         <div className="flex items-center gap-2">
           <span className="tnum font-mono text-[14px] font-medium text-fg">{fmtPrice(metric.value)}</span>
           <span
@@ -291,7 +291,7 @@ function GateChip({ gate }: { gate: EntryGate }) {
     <span
       title={`${gate.label}: ${gate.detail}`}
       className={cx(
-        'tnum inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10.5px] leading-none',
+        'tnum inline-flex w-full min-w-0 items-center justify-start gap-1.5 rounded-full border px-2.5 py-1.5 font-mono text-[10.5px] leading-none',
         gate.ok === true
           ? 'border-emerald-400/35 bg-emerald-400/[0.06] text-emerald-300'
           : gate.ok === false
@@ -300,37 +300,96 @@ function GateChip({ gate }: { gate: EntryGate }) {
       )}
     >
       <Icon className="size-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
-      <span className="font-medium">{gate.label}:</span>
-      <span className="opacity-85">{gate.detail}</span>
+      <span className="shrink-0 font-medium">{gate.label}:</span>
+      <span className="truncate opacity-85">{gate.detail}</span>
     </span>
   )
 }
 
-function StrategyCard({ card, available }: { card: StrategyDiagnosticCard; available: boolean }) {
+function WindowPill({ strategy, gate }: { strategy: 'S0' | 'S1'; gate?: EntryGate }) {
+  if (!gate) return null
+  const active = gate.ok === true
+  const isWeekend = gate.detail === 'Weekend'
+  const label = active
+    ? gate.detail
+    : isWeekend
+      ? 'SLEEPING · WEEKEND'
+      : `SLEEPING · ${gate.detail}`
+  const title =
+    strategy === 'S1'
+      ? 'All GLD session hours Mon–Fri (Friday cutoff 13:00 ET; closed weekends)'
+      : 'Active Mon–Fri 03:00–17:00 ET (Friday cutoff 13:00 ET; closed weekends)'
+  return (
+    <span
+      title={title}
+      className={cx(
+        'caps inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] leading-none tracking-[0.14em]',
+        active
+          ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300'
+          : 'border-risk/55 bg-risk/10 text-risk',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cx('size-1.5 shrink-0 rounded-full', active ? 'bg-emerald-400' : 'bg-risk')}
+      />
+      {label}
+    </span>
+  )
+}
+
+function StrategyCard({
+  card,
+  available,
+  subgridCol,
+}: {
+  card: StrategyDiagnosticCard
+  available: boolean
+  subgridCol?: 1 | 2
+}) {
   const title = card.strategy === 'S0' ? 'S0 · SMA Trend' : 'S1 · KAMA + ROC'
   const posText = positionLabel(card)
   const signalText =
     card.signal === 1 ? 'SIGNAL: LONG' : card.signal === -1 ? 'SIGNAL: SHORT' : 'SIGNAL: NONE'
-
+  const windowGate = card.gates.find((g) => g.id === 'window')
+  const footerGates = card.gates.filter((g) => g.id !== 'window')
   const unknownGates = card.unknown_gates ?? []
   const gateSummary = card.all_gates_ok
     ? '· all clear'
     : card.blocking_gates.length > 0
       ? `· blocked: ${card.blocking_gates.join(', ')}`
       : `· unverified: ${unknownGates.join(', ')}`
+  const metrics = available && card.metrics ? card.metrics : []
+  const useSubgrid = subgridCol !== undefined && metrics.length === 3
 
   return (
-    <article className="@container flex flex-col justify-between gap-4 rounded-[3px] border border-line bg-bg/40 p-4 sm:p-5">
-      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="min-w-0">
+    <article
+      className={cx(
+        'rounded-[3px] border border-line bg-bg/40 p-4 sm:p-5',
+        useSubgrid
+          ? cx(
+              'grid gap-y-0 lg:row-start-1 lg:row-span-7 lg:grid-rows-subgrid',
+              subgridCol === 1 ? 'lg:col-start-1' : 'lg:col-start-2',
+            )
+          : 'flex flex-col justify-between gap-4',
+      )}
+    >
+      <header
+        className={cx(
+          'flex flex-col gap-2.5',
+          useSubgrid && 'self-start pb-4',
+        )}
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3 className="font-serif text-[20px] leading-none font-normal text-fg">{title}</h3>
           {available && card.close !== null && card.close !== undefined ? (
-            <p className="tnum mt-1.5 font-mono text-[11px] text-muted">
+            <p className="tnum font-mono text-[11px] text-muted">
               Last H1 close: {fmtPrice(card.close)}
             </p>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <WindowPill strategy={card.strategy} gate={windowGate} />
           <span
             className={cx(
               'caps rounded-full border px-2.5 py-1 text-[10px] tracking-[0.16em]',
@@ -360,46 +419,75 @@ function StrategyCard({ card, available }: { card: StrategyDiagnosticCard; avail
         </div>
       </header>
 
-      <div className="flex flex-1 flex-col gap-4">
-        <div className="flex flex-col gap-2">
-          <DirectionRow
-            dir="LONG"
-            data={available ? card.long : undefined}
-            positionSide={card.position_side}
-            allGatesOk={card.all_gates_ok}
-            blockingGates={card.blocking_gates}
-            unknownGates={unknownGates}
-          />
-          <DirectionRow
-            dir="SHORT"
-            data={available ? card.short : undefined}
-            positionSide={card.position_side}
-            allGatesOk={card.all_gates_ok}
-            blockingGates={card.blocking_gates}
-            unknownGates={unknownGates}
-          />
-        </div>
-
-        {available && card.metrics && card.metrics.length > 0 ? (
-          <div className="flex flex-col">
-            <div className="caps pb-1 text-[10px] text-muted">Indicator parameters (closed H1 bar)</div>
-            {card.metrics.map((m) => (
-              <MetricRow key={m.id} metric={m} />
-            ))}
+      {useSubgrid ? (
+        <>
+          <div className="grid grid-rows-2 gap-2 pb-4">
+            <DirectionRow
+              dir="LONG"
+              data={card.long}
+              positionSide={card.position_side}
+              allGatesOk={card.all_gates_ok}
+              blockingGates={card.blocking_gates}
+              unknownGates={unknownGates}
+            />
+            <DirectionRow
+              dir="SHORT"
+              data={card.short}
+              positionSide={card.position_side}
+              allGatesOk={card.all_gates_ok}
+              blockingGates={card.blocking_gates}
+              unknownGates={unknownGates}
+            />
           </div>
-        ) : (
-          <p className="border-t border-line-soft pt-3 font-mono text-[12px] text-muted">
-            No closed-bar snapshot yet. Click Refresh or wait for the next hourly bot cycle.
-          </p>
-        )}
-      </div>
+          <div className="caps self-end pb-1.5 text-[10px] text-muted">
+            Indicator parameters (closed H1 bar)
+          </div>
+          {metrics.map((m) => (
+            <MetricRow key={m.id} metric={m} />
+          ))}
+        </>
+      ) : (
+        <div className="flex flex-1 flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <DirectionRow
+              dir="LONG"
+              data={available ? card.long : undefined}
+              positionSide={card.position_side}
+              allGatesOk={card.all_gates_ok}
+              blockingGates={card.blocking_gates}
+              unknownGates={unknownGates}
+            />
+            <DirectionRow
+              dir="SHORT"
+              data={available ? card.short : undefined}
+              positionSide={card.position_side}
+              allGatesOk={card.all_gates_ok}
+              blockingGates={card.blocking_gates}
+              unknownGates={unknownGates}
+            />
+          </div>
 
-      <footer className="border-t border-line-soft pt-3">
+          {metrics.length > 0 ? (
+            <div className="flex flex-col">
+              <div className="caps pb-1 text-[10px] text-muted">Indicator parameters (closed H1 bar)</div>
+              {metrics.map((m) => (
+                <MetricRow key={m.id} metric={m} />
+              ))}
+            </div>
+          ) : (
+            <p className="border-t border-line-soft pt-3 font-mono text-[12px] text-muted">
+              No closed-bar snapshot yet. Click Refresh or wait for the next hourly bot cycle.
+            </p>
+          )}
+        </div>
+      )}
+
+      <footer className={cx('border-t border-line-soft pt-3', useSubgrid && 'mt-1 self-start')}>
         <div className="caps mb-2 text-[10px] text-muted">
           Entry gates {gateSummary}
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {card.gates.map((gate) => (
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {footerGates.map((gate) => (
             <GateChip key={gate.id} gate={gate} />
           ))}
         </div>
@@ -410,6 +498,10 @@ function StrategyCard({ card, available }: { card: StrategyDiagnosticCard; avail
 
 export function StrategyConditions({ diagnostics, refreshing, onRefresh }: StrategyConditionsProps) {
   const available = diagnostics?.available ?? false
+  const canSubgrid =
+    available &&
+    (diagnostics?.strategies.S0.metrics?.length ?? 0) === 3 &&
+    (diagnostics?.strategies.S1.metrics?.length ?? 0) === 3
   const metaText = diagnostics?.bar_time_et
     ? `Closed H1 bar: ${barStamp(diagnostics.bar_time_et)}${diagnostics.stale ? ' · STALE' : ''}`
     : 'No closed-bar snapshot yet'
@@ -436,11 +528,19 @@ export function StrategyConditions({ diagnostics, refreshing, onRefresh }: Strat
           Snapshot is behind the latest processed H1 bar. Click Refresh to pull the latest closed bar via read-only IBKR client.
         </p>
       ) : null}
-      <div className="mt-6 grid gap-5 lg:grid-cols-2">
+      <div className={cx('mt-6 grid gap-x-5 gap-y-5 lg:grid-cols-2', canSubgrid && 'lg:gap-y-0')}>
         {diagnostics ? (
           <>
-            <StrategyCard card={diagnostics.strategies.S0} available={available} />
-            <StrategyCard card={diagnostics.strategies.S1} available={available} />
+            <StrategyCard
+              card={diagnostics.strategies.S0}
+              available={available}
+              subgridCol={canSubgrid ? 1 : undefined}
+            />
+            <StrategyCard
+              card={diagnostics.strategies.S1}
+              available={available}
+              subgridCol={canSubgrid ? 2 : undefined}
+            />
           </>
         ) : (
           <p className="font-mono text-[12.5px] text-muted">Loading strategy diagnostics…</p>

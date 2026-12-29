@@ -274,12 +274,13 @@ def _build_entry_gates(*, strategy: str, now_et: datetime, kill_switch: bool,
                        snap_quote: dict, cash_usd: float | None,
                        current_ibkr_qty: float | None, target_net: int,
                        max_spread: float, use_dry: bool = False) -> list[dict]:
+    is_weekend = now_et.weekday() >= 5
     if strategy == "S0":
-        window_ok = is_s0_entry_window(now_et)
-        window_detail = "03:00–17:00 ET" if window_ok else f"Closed ({now_et.strftime('%H:%M')} ET)"
+        window_ok = (not is_weekend) and is_s0_entry_window(now_et)
+        window_detail = "Weekend" if is_weekend else "03:00–17:00 ET"
     else:
-        window_ok = True
-        window_detail = "24h"
+        window_ok = not is_weekend
+        window_detail = "24/5" if window_ok else "Weekend"
 
     fri_close = is_friday_close(now_et)
     fri_block = is_friday_no_entry(now_et)

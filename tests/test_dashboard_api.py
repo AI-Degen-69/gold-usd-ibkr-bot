@@ -888,7 +888,7 @@ def test_build_strategy_diagnostics_window_friday_and_stale(env):
         "S0": {"side": "SHORT", "qty": 5},
         "S1": {"side": "SHORT", "qty": 5},
     }
-    # Tuesday 18:00 ET: S0 window closed, S1 window open (24h).
+    # Tuesday 18:00 ET: S0 window closed, S1 window open (24/5).
     tue_18 = datetime(2026, 12, 29, 18, 0, tzinfo=et)
     diag = api.build_strategy_diagnostics(
         use_dry=False, latest_audit=None, positions=positions, target_net=-10,
@@ -900,9 +900,28 @@ def test_build_strategy_diagnostics_window_friday_and_stale(env):
     s0_gates = {g["id"]: g for g in diag["strategies"]["S0"]["gates"]}
     s1_gates = {g["id"]: g for g in diag["strategies"]["S1"]["gates"]}
     assert s0_gates["window"]["ok"] is False
+    assert s0_gates["window"]["detail"] == "03:00–17:00 ET"
+    assert "Window" in diag["strategies"]["S0"]["blocking_gates"]
+    assert diag["strategies"]["S0"]["all_gates_ok"] is False
     assert s1_gates["window"]["ok"] is True
+    assert s1_gates["window"]["detail"] == "24/5"
+    assert diag["strategies"]["S1"]["all_gates_ok"] is True
     assert s0_gates["cash_buffer"]["ok"] is True
     assert s0_gates["ibkr_sync"]["ok"] is True
+
+    # Saturday 12:00 ET: weekend sleeps both S0 and S1.
+    sat_12 = datetime(2026, 12, 26, 12, 0, tzinfo=et)
+    diag_wknd = api.build_strategy_diagnostics(
+        use_dry=False, latest_audit=None, positions=positions, target_net=-10,
+        last_processed_bar_time="2026-12-29T09:00:00-05:00", kill_switch=False,
+        now_et=sat_12,
+    )
+    for strat in ("S0", "S1"):
+        w = next(g for g in diag_wknd["strategies"][strat]["gates"] if g["id"] == "window")
+        assert w["ok"] is False
+        assert w["detail"] == "Weekend"
+        assert "Window" in diag_wknd["strategies"][strat]["blocking_gates"]
+        assert diag_wknd["strategies"][strat]["all_gates_ok"] is False
 
     # Friday 15:10 ET: Friday gate fails for both with flatten message.
     fri_1510 = datetime(2026, 12, 25, 15, 10, tzinfo=et)
