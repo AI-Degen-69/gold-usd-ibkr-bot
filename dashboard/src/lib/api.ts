@@ -13,6 +13,102 @@ export type Position = {
   target_net: number
 }
 
+export type EntryGate = {
+  id: string
+  label: string
+  ok: boolean | null
+  detail: string
+}
+
+export type DiagnosticCondition = {
+  id: string
+  label: string
+  met: boolean
+  detail: string
+  progress?: string
+}
+
+export type DirectionReadiness = {
+  met: number
+  total: number
+  ready: boolean
+  conditions: DiagnosticCondition[]
+  missing: string[]
+}
+
+export type DiagnosticMetric =
+  | {
+      id: string
+      kind: 'distance'
+      label: string
+      sublabel: string
+      value: number | null
+      prev_value: number | null
+      target: number
+      unit: '$' | '%'
+      crossed?: 'up' | 'down' | null
+      components?: Record<string, number | null>
+    }
+  | {
+      id: string
+      kind: 'streak'
+      label: string
+      sublabel: string
+      value: number | null
+      prev_value: number | null
+      rising: number
+      falling: number
+      required: number
+      warmup?: boolean
+    }
+  | {
+      id: string
+      kind: 'value'
+      label: string
+      sublabel: string
+      value: number | null
+      valid: boolean
+      sl_dist: number | null
+      tp_dist: number | null
+    }
+
+export type StrategyDiagnosticCard = {
+  strategy: 'S0' | 'S1'
+  name?: string
+  signal?: number
+  close?: number | null
+  atr14?: number | null
+  atr_valid?: boolean
+  sl_dist?: number | null
+  tp_dist?: number | null
+  sl_mult?: number
+  tp_mult?: number
+  metrics?: DiagnosticMetric[]
+  long?: DirectionReadiness
+  short?: DirectionReadiness
+  position_side: 'LONG' | 'SHORT' | 'FLAT'
+  position_qty: number
+  gates: EntryGate[]
+  all_gates_ok: boolean
+  blocking_gates: string[]
+  unknown_gates?: string[]
+}
+
+export type StrategyDiagnostics = {
+  available: boolean
+  snapshot_file: string
+  bar_time_et: string | null
+  captured_at_et: string | null
+  source: string | null
+  bars_count: number | null
+  stale: boolean
+  evaluated_at_et: string
+  strategies: {
+    S0: StrategyDiagnosticCard
+    S1: StrategyDiagnosticCard
+  }
+}
+
 export type Status = {
   running: boolean
   pid: number | null
@@ -25,6 +121,7 @@ export type Status = {
   target_net: number
   last_processed_bar_time: string | null
   latest_audit: Record<string, string | null> | null
+  diagnostics?: StrategyDiagnostics
   server_time: string
 }
 

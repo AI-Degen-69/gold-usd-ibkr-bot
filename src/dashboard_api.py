@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from src import benchmarks, config
 from src.replay import signal_series, simulate, summarize
+from src.state import is_friday_close, is_friday_no_entry, is_s0_entry_window
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOGS_DIR = REPO_ROOT / "logs"
@@ -41,6 +42,8 @@ FILLS_CSV = LOGS_DIR / "fills.csv"
 EVENTS_LOG = LOGS_DIR / "events.log"
 DAEMON_DRY = LOGS_DIR / "daemon.log"
 DAEMON_LIVE = LOGS_DIR / "daemon_live.log"
+SNAPSHOT_LIVE = LOGS_DIR / Path(config.SNAPSHOT_LIVE_PATH).name
+SNAPSHOT_DRY = LOGS_DIR / Path(config.SNAPSHOT_DRY_PATH).name
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 GLD_CACHE = DATA_DIR / "gld_h1_cache.csv"
 PYTHON = sys.executable
@@ -259,6 +262,178 @@ def _load_state(path: Path) -> dict:
         return {}
 
 
+def _load_snapshot(path: Path) -> dict | None:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _build_entry_gates(*, strategy: str, now_et: datetime, kill_switch: bool,
+                       snap_quote: dict, cash_usd: float | None,
+                       current_ibkr_qty: float | None, target_net: int,
+                       max_spread: float, use_dry: bool = False) -> list[dict]:
+    if strategy == "S0":
+        window_ok = is_s0_entry_window(now_et)
+        window_detail = "03:00–17:00 ET" if window_ok else f"Closed ({now_et.strftime('%H:%M')} ET)"
+    else:
+        window_ok = True
+        window_detail = "24h"
+
+    fri_close = is_friday_close(now_et)
+    fri_block = is_friday_no_entry(now_et)
+    if fri_close:
+        fri_detail = "Flatten active (≥15:00 ET)"
+    elif fri_block:
+        fri_detail = "No new entries (≥13:00 ET)"
+    else:
+        fri_detail = "OK (<13:00 ET Fri)"
+
+    bid = _f(snap_quote.get("bid"))
+    ask = _f(snap_quote.get("ask"))
+    spread = _f(snap_quote.get("spread"))
+    if spread is None and bid is not None and ask is not None:
+        spread = ask - bid
+    is_delayed = bool(snap_quote.get("is_delayed", False)) if snap_quote else None
+    source_tier = snap_quote.get("source_tier")
+    if not snap_quote or (bid is None and ask is None and is_delayed is None):
+        quote_ok, quote_detail = None, "No snapshot quote"
+    elif bid is None or ask is None:
+        quote_ok, quote_detail = False, "Missing bid/ask"
+    elif is_delayed:
+        quote_ok, quote_detail = False, "Delayed quote"
+    elif source_tier == "tier3_bid_ask":
+        quote_ok, quote_detail = False, "Historical BID_ASK bar"
+    else:
+        quote_ok, quote_detail = True, "Real-time"
+
+    if spread is None:
+        spread_ok, spread_detail = None, f"— / ${max_spread:.2f}"
+    else:
+        spread_ok = spread <= max_spread
+        spread_detail = f"${spread:.2f} / ${max_spread:.2f}"
+
+    if cash_usd is None:
+        cash_ok, cash_detail = None, f"— / ${config.CASH_BUFFER_USD:,.0f}"
+    else:
+        cash_ok = cash_usd >= config.CASH_BUFFER_USD
+        cash_detail = f"${cash_usd:,.0f} / ${config.CASH_BUFFER_USD:,.0f}"
+
+    if current_ibkr_qty is None:
+        sync_ok, sync_detail = None, f"— / {target_net}"
+    else:
+        matched = float(current_ibkr_qty) == float(target_net)
+        if use_dry and not matched:
+            sync_ok, sync_detail = None, f"{current_ibkr_qty:g} / {target_net} (dry-run)"
+        else:
+            sync_ok = matched
+            sync_detail = f"{current_ibkr_qty:g} / {target_net}"
+
+    return [
+        {"id": "window", "label": "Window", "ok": bool(window_ok), "detail": window_detail},
+        {"id": "friday", "label": "Friday", "ok": not fri_block, "detail": fri_detail},
+        {"id": "kill_switch", "label": "Kill switch", "ok": not kill_switch,
+         "detail": "Active" if kill_switch else "Off"},
+        {"id": "realtime_quote", "label": "Quote", "ok": quote_ok, "detail": quote_detail},
+        {"id": "spread", "label": "Spread", "ok": spread_ok, "detail": spread_detail},
+        {"id": "cash_buffer", "label": "Cash", "ok": cash_ok, "detail": cash_detail},
+        {"id": "ibkr_sync", "label": "IBKR sync", "ok": sync_ok, "detail": sync_detail},
+    ]
+
+
+def build_strategy_diagnostics(*, use_dry: bool, latest_audit: dict | None,
+                               positions: dict, target_net: int,
+                               last_processed_bar_time: str | None,
+                               kill_switch: bool,
+                               now_et: datetime | None = None) -> dict:
+    """Combine persisted closed-bar indicator snapshot with live entry gates."""
+    now_et = now_et.astimezone(config.ET) if now_et else datetime.now(config.ET)
+    snap_path = SNAPSHOT_DRY if use_dry else SNAPSHOT_LIVE
+    snap = _load_snapshot(snap_path)
+    audit = latest_audit or {}
+
+    if snap and isinstance(snap.get("quote"), dict):
+        snap_quote = dict(snap["quote"])
+    else:
+        snap_quote = {}
+    if not snap_quote and audit:
+        delayed_raw = audit.get("is_delayed")
+        is_delayed = (
+            str(delayed_raw).strip().lower() in ("true", "1", "yes")
+            if delayed_raw not in (None, "") else False
+        )
+        snap_quote = {
+            "bid": _f(audit.get("bid")),
+            "ask": _f(audit.get("ask")),
+            "spread": _f(audit.get("spread")),
+            "is_delayed": is_delayed if (audit.get("bid") or audit.get("ask")) else None,
+            "source_tier": None,
+        }
+    elif audit and snap_quote.get("bid") is None and audit.get("bid"):
+        delayed_raw = audit.get("is_delayed")
+        is_delayed = (
+            str(delayed_raw).strip().lower() in ("true", "1", "yes")
+            if delayed_raw not in (None, "") else False
+        )
+        snap_quote["bid"] = _f(audit.get("bid"))
+        snap_quote["ask"] = _f(audit.get("ask"))
+        snap_quote["spread"] = _f(audit.get("spread"))
+        snap_quote["is_delayed"] = is_delayed
+        snap_quote["source_tier"] = None
+
+    cash_usd = _f(snap.get("cash_usd")) if snap else None
+    current_ibkr_qty = _f(snap.get("current_ibkr_qty")) if snap else None
+    if current_ibkr_qty is None and audit.get("current_ibkr_qty") not in (None, ""):
+        current_ibkr_qty = _f(audit.get("current_ibkr_qty"))
+    max_spread = _f(snap.get("max_spread")) if snap else None
+    if max_spread is None:
+        max_spread = config.MAX_SPREAD_USD
+
+    bar_time_et = snap.get("bar_time_et") if snap else None
+    stale = False
+    if last_processed_bar_time and bar_time_et:
+        stale = _sort_key(last_processed_bar_time) > _sort_key(bar_time_et)
+
+    raw_strats = (snap.get("strategies") or {}) if snap else {}
+    strategies = {}
+    for name in ("S0", "S1"):
+        pos = positions.get(name) or {}
+        gates = _build_entry_gates(
+            strategy=name, now_et=now_et, kill_switch=kill_switch,
+            snap_quote=snap_quote, cash_usd=cash_usd,
+            current_ibkr_qty=current_ibkr_qty, target_net=target_net,
+            max_spread=max_spread, use_dry=use_dry,
+        )
+        blocking = [g["label"] for g in gates if g["ok"] is False]
+        unknown = [g["label"] for g in gates if g["ok"] is None]
+        base = raw_strats.get(name)
+        card = dict(base) if isinstance(base, dict) else {"strategy": name}
+        card.update({
+            "position_side": pos.get("side", "FLAT"),
+            "position_qty": int(pos.get("qty") or 0),
+            "gates": gates,
+            "all_gates_ok": (not blocking and not unknown),
+            "blocking_gates": blocking,
+            "unknown_gates": unknown,
+        })
+        strategies[name] = card
+
+    available = bool(snap and isinstance(raw_strats.get("S0"), dict)
+                     and isinstance(raw_strats.get("S1"), dict))
+    return {
+        "available": available,
+        "snapshot_file": snap_path.name,
+        "bar_time_et": bar_time_et,
+        "captured_at_et": snap.get("captured_at_et") if snap else None,
+        "source": snap.get("source") if snap else None,
+        "bars_count": snap.get("bars_count") if snap else None,
+        "stale": stale,
+        "evaluated_at_et": now_et.isoformat(),
+        "strategies": strategies,
+    }
+
+
 def build_status() -> dict:
     running, pid = bot_running()
     mode = detect_mode(running)
@@ -271,7 +446,7 @@ def build_status() -> dict:
     if latest is not None:
         latest_audit = {k: latest.get(k) for k in (
             "timestamp_et", "mode", "bar_time_et", "close", "bid", "ask", "spread",
-            "s0_signal", "s1_signal", "target_net", "current_ibkr_qty",
+            "is_delayed", "s0_signal", "s1_signal", "target_net", "current_ibkr_qty",
             "hypothetical_order", "notes")}
     s0 = _position_view(raw.get("s0"))
     s1 = _position_view(raw.get("s1"))
@@ -300,16 +475,28 @@ def build_status() -> dict:
                     live["open_qty"] * (mark - live["avg_cost"]), 2)
             else:
                 open_views[0]["unrealized_pnl"] = None
+    kill_active = Path(KILL_SWITCH).exists()
+    positions = {"S0": s0, "S1": s1}
+    target_net = s0["target_net"] + s1["target_net"]
+    last_bar = raw.get("last_processed_bar_time")
     return {
         "running": running, "pid": pid, "mode": mode,
-        "kill_switch": Path(KILL_SWITCH).exists(),
+        "kill_switch": kill_active,
         "heartbeat": latest_heartbeat(),
         "liveness": latest_liveness(),
         "state_source": active_path.name,
-        "positions": {"S0": s0, "S1": s1},
-        "target_net": s0["target_net"] + s1["target_net"],
-        "last_processed_bar_time": raw.get("last_processed_bar_time"),
+        "positions": positions,
+        "target_net": target_net,
+        "last_processed_bar_time": last_bar,
         "latest_audit": latest_audit,
+        "diagnostics": build_strategy_diagnostics(
+            use_dry=use_dry,
+            latest_audit=latest_audit,
+            positions=positions,
+            target_net=target_net,
+            last_processed_bar_time=last_bar,
+            kill_switch=kill_active,
+        ),
         "server_time": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -676,6 +863,27 @@ class FlattenBody(BaseModel):
 @app.get("/api/status")
 def api_status() -> dict:
     return build_status()
+
+
+@app.post("/api/strategy-diagnostics/refresh")
+def api_refresh_strategy_diagnostics() -> dict:
+    running, _ = bot_running()
+    target_mode = "dry-run" if detect_mode(running) == "dry-run" else "live"
+    try:
+        proc = _run_script(
+            "refresh_strategy_snapshot.py",
+            ["--client-id", DASH_CLIENT_ID, "--mode", target_mode],
+            timeout=90,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        tail = "\n".join(out.splitlines()[-15:])
+        if proc.returncode != 0:
+            return {"ok": False, "error": "snapshot refresh failed", "output": tail}
+        return {"ok": True, "diagnostics": build_status()["diagnostics"], "output": tail}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "snapshot refresh timed out", "output": ""}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "output": ""}
 
 
 @app.post("/api/preflight")

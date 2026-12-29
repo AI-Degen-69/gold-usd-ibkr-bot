@@ -13,8 +13,11 @@ order attempt in logs/fills.csv.
 import argparse
 import copy
 import csv
+import json
 import math
+import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +27,7 @@ from src.execution import check_pretrade_guards, execute_delta, reconcile_positi
 from src.ibkr import PositionStream, connect_ib, fetch_gld_h1, gld_contract, get_quote
 from src.replay import evaluate_bar_exit, shares_for_risk
 from src.state import BotState, compute_net_delta, entry_allowed, is_friday_close
-from src.strategies import evaluate_s0, evaluate_s1
+from src.strategies import _clean_float, diagnose_s0, diagnose_s1, evaluate_s0, evaluate_s1
 
 ET = config.ET
 KILL_SWITCH_PATH = Path(config.KILL_SWITCH_PATH)
@@ -126,12 +129,63 @@ def _ibkr_gld_qty(ib) -> float:
                if p.contract.symbol == "GLD")
 
 
+def build_snapshot_payload(df, *, bar_time_et: str, captured_at_et: str,
+                           mode: str, source: str, quote: dict | None,
+                           cash_usd: float | None, current_ibkr_qty: float | None,
+                           max_spread: float = config.MAX_SPREAD_USD) -> dict:
+    """Build strict-JSON strategy diagnostics snapshot from closed H1 bars."""
+    q = quote or {}
+    return {
+        "bar_time_et": bar_time_et,
+        "captured_at_et": captured_at_et,
+        "mode": mode,
+        "source": source,
+        "bars_count": int(len(df)),
+        "quote": {
+            "bid": _clean_float(q.get("bid")),
+            "ask": _clean_float(q.get("ask")),
+            "last": _clean_float(q.get("last")),
+            "spread": _clean_float(q.get("spread")),
+            "is_delayed": bool(q.get("is_delayed", False)),
+            "source": q.get("source"),
+            "source_tier": q.get("source_tier"),
+        },
+        "cash_usd": _clean_float(cash_usd),
+        "current_ibkr_qty": _clean_float(current_ibkr_qty),
+        "max_spread": _clean_float(max_spread),
+        "strategies": {
+            "S0": diagnose_s0(df),
+            "S1": diagnose_s1(df),
+        },
+    }
+
+
+def write_snapshot(path: Path, payload: dict) -> None:
+    """Atomically write strict JSON snapshot (no NaN/Inf) with unique temp file."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(payload, indent=2, allow_nan=False)
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f"{p.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
               risk_usd: float = config.RISK_USD_PER_TRADE,
               max_per_strat: int = config.MAX_SHARES_PER_STRATEGY,
               max_spread: float = config.MAX_SPREAD_USD,
               kill_path: Path = KILL_SWITCH_PATH, halt_all: bool = False,
-              state_path: Path | None = None) -> dict:
+              state_path: Path | None = None,
+              snapshot_path: Path | None = None) -> dict:
     # State isolation: live writes state.json only; dry-run/what-if write state_dry.json.
     if state_path is None:
         state_path = Path(config.STATE_LIVE_PATH if mode == "live" else config.STATE_DRY_PATH)
@@ -219,6 +273,8 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
 
     hypothetical = "NOOP"
     fill_detail = ""
+    snap_cash_fetched = False
+    snap_cash = None
     if duplicate_bar:
         hypothetical = "NOOP_SAME_BAR"
     elif recon_halts:
@@ -235,12 +291,14 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
             ref = quote["ask"] if action == "BUY" else quote["bid"]
             ref = ref if ref is not None else (quote["last"] if quote["last"] is not None else close)
             is_entry = bool(opened)
+            snap_cash = _cash_usd(ib)
+            snap_cash_fetched = True
             guards = check_pretrade_guards(
                 symbol="GLD", account=config.ACCOUNT_ID, target_net=net["target_net"],
                 is_entry=is_entry, action=action, bid=quote["bid"], ask=quote["ask"],
                 spread=quote["spread"], is_delayed=quote["is_delayed"],
                 source_tier=quote.get("source_tier"),
-                cash_total_usd=_cash_usd(ib), estimated_cost=abs(delta) * ref,
+                cash_total_usd=snap_cash, estimated_cost=abs(delta) * ref,
                 max_total_net_shares=config.MAX_TOTAL_NET_SHARES, max_spread=max_spread)
             if mode == "dry-run":
                 hypothetical += " (NOT SENT, dry-run)"
@@ -298,6 +356,33 @@ def run_cycle(ib, contract, state: BotState, mode: str = "dry-run",
         state.last_processed_bar_time = bar_time.isoformat()
     state.save(state_path)
     _append_csv(AUDIT_PATH, AUDIT_FIELDS, row)
+    try:
+        snap_name = Path(
+            config.SNAPSHOT_LIVE_PATH if mode == "live" else config.SNAPSHOT_DRY_PATH
+        ).name
+        target_snap = (
+            Path(snapshot_path) if snapshot_path is not None
+            else AUDIT_PATH.parent / snap_name
+        )
+        if not snap_cash_fetched:
+            try:
+                snap_cash = _cash_usd(ib)
+            except Exception:
+                snap_cash = None
+        payload = build_snapshot_payload(
+            df,
+            bar_time_et=bar_time.isoformat(),
+            captured_at_et=now_et.isoformat(),
+            mode=mode,
+            source="bot_cycle",
+            quote=quote,
+            cash_usd=snap_cash,
+            current_ibkr_qty=current_qty,
+            max_spread=max_spread,
+        )
+        write_snapshot(target_snap, payload)
+    except Exception as exc:
+        event_log(f"SNAPSHOT_WRITE_FAILED {type(exc).__name__}: {exc}")
     return row
 
 

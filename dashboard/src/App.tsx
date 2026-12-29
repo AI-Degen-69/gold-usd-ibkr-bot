@@ -10,6 +10,7 @@ import { Overlay } from './components/Overlay'
 import { Panel } from './components/Panel'
 import { Pill } from './components/Pill'
 import { Spinner } from './components/Spinner'
+import { StrategyConditions } from './components/StrategyConditions'
 import { TextTabs } from './components/TextTabs'
 import { ToastProvider, useToast } from './components/Toast'
 import {
@@ -290,6 +291,23 @@ function Dashboard() {
       await refreshAll()
     } catch (err) {
       toast.show({ tone: 'error', title: 'Kill-switch failed', body: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const refreshDiagnostics = async () => {
+    setBusy('refresh-diag')
+    try {
+      const res = await postJSON<{ ok: boolean; error?: string }>('/api/strategy-diagnostics/refresh')
+      if (res.ok) {
+        toast.show({ tone: 'success', title: 'Strategy snapshot refreshed', body: 'Updated from closed H1 bars (read-only clientId 51).' })
+      } else {
+        toast.show({ tone: 'error', title: 'Refresh failed', body: res.error ?? 'Could not refresh snapshot.' })
+      }
+      await refreshStatus()
+    } catch (err) {
+      toast.show({ tone: 'error', title: 'Refresh failed', body: err instanceof Error ? err.message : String(err) })
     } finally {
       setBusy(null)
     }
@@ -877,6 +895,15 @@ function Dashboard() {
                 />
               </div>
             </Panel>
+          </div>
+
+          {/* Strategy conditions */}
+          <div className="mt-8 sm:mt-10">
+            <StrategyConditions
+              diagnostics={status?.diagnostics}
+              refreshing={busy === 'refresh-diag'}
+              onRefresh={() => void refreshDiagnostics()}
+            />
           </div>
 
           {/* Activity */}

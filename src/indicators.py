@@ -135,3 +135,30 @@ def is_rising(series, bars: int, index: int = -1) -> bool:
 
 def is_falling(series, bars: int, index: int = -1) -> bool:
     return _strict_steps(_series(series), index, bars, False)
+
+
+def streak_steps(series, rising: bool = True, index: int = -1) -> int:
+    """Count consecutive strictly monotonic steps ending at `index`.
+
+    NaN breaks the streak. Mathematically:
+    is_rising(s, n) == (streak_steps(s, True) >= n) and
+    is_falling(s, n) == (streak_steps(s, False) >= n).
+    """
+    s = _series(series)
+    k = index if index >= 0 else len(s) + index
+    if k < 1 or k >= len(s):
+        return 0
+    count = 0
+    j = 0
+    while k - j - 1 >= 0:
+        cur, prev = float(s.iloc[k - j]), float(s.iloc[k - j - 1])
+        if np.isnan(cur) or np.isnan(prev):
+            break
+        if rising and cur > prev:
+            count += 1
+        elif not rising and cur < prev:
+            count += 1
+        else:
+            break
+        j += 1
+    return count

@@ -40,6 +40,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "EVENTS_LOG", paths.events)
     monkeypatch.setattr(api, "DAEMON_DRY", paths.daemon_dry)
     monkeypatch.setattr(api, "DAEMON_LIVE", paths.daemon_live)
+    monkeypatch.setattr(api, "SNAPSHOT_LIVE", logs / "strategy_snapshot.json")
+    monkeypatch.setattr(api, "SNAPSHOT_DRY", logs / "strategy_snapshot_dry.json")
     monkeypatch.setattr(api, "SCRIPTS_DIR", paths.scripts)
     monkeypatch.setattr(api, "GLD_CACHE", paths.gld)
     monkeypatch.setattr(benchmarks, "GLD_CACHE", paths.gld)
@@ -842,3 +844,108 @@ def test_fills_legacy_boolean_status_normalized(env):
     assert [r["status"] for r in rows] == ["Filled", "Failed"]
     assert api.normalize_fill_status("True") == "Filled"
     assert api.normalize_fill_status(False) == "Failed"
+
+
+def test_status_diagnostics_missing_snapshot_still_returns_live_gates(env):
+    env.state_live.write_text(json.dumps(_state(s0_side=-1, s0_qty=5)))
+    env.kill.write_text("stop\n")
+    d = env.client.get("/api/status").json()
+    diag = d["diagnostics"]
+    assert diag["available"] is False
+    assert diag["strategies"]["S0"]["position_side"] == "SHORT"
+    assert diag["strategies"]["S0"]["position_qty"] == 5
+    gates = {g["id"]: g for g in diag["strategies"]["S0"]["gates"]}
+    assert gates["kill_switch"]["ok"] is False
+    assert "Kill switch" in diag["strategies"]["S0"]["blocking_gates"]
+    assert diag["strategies"]["S0"]["all_gates_ok"] is False
+    assert "Quote" in diag["strategies"]["S0"]["unknown_gates"]
+    assert "Cash" in diag["strategies"]["S0"]["unknown_gates"]
+
+
+def test_build_strategy_diagnostics_window_friday_and_stale(env):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    snap_live = env.logs / "strategy_snapshot.json"
+    snap_live.write_text(json.dumps({
+        "bar_time_et": "2026-12-29T09:00:00-05:00",
+        "captured_at_et": "2026-12-29T10:00:10-05:00",
+        "mode": "live",
+        "source": "ibkr_readonly",
+        "bars_count": 600,
+        "quote": {"bid": 326.15, "ask": 326.18, "last": 326.16,
+                  "spread": 0.03, "is_delayed": False, "source_tier": "tier1_smart"},
+        "cash_usd": 47000.0,
+        "current_ibkr_qty": -10.0,
+        "max_spread": 0.45,
+        "strategies": {
+            "S0": {"strategy": "S0", "signal": 0, "metrics": [], "long": {"met": 1, "total": 2, "ready": False, "conditions": [], "missing": ["x"]}, "short": {"met": 0, "total": 2, "ready": False, "conditions": [], "missing": ["y"]}},
+            "S1": {"strategy": "S1", "signal": 0, "metrics": [], "long": {"met": 0, "total": 2, "ready": False, "conditions": [], "missing": ["z"]}, "short": {"met": 1, "total": 2, "ready": False, "conditions": [], "missing": ["w"]}},
+        },
+    }))
+    positions = {
+        "S0": {"side": "SHORT", "qty": 5},
+        "S1": {"side": "SHORT", "qty": 5},
+    }
+    # Tuesday 18:00 ET: S0 window closed, S1 window open (24h).
+    tue_18 = datetime(2026, 12, 29, 18, 0, tzinfo=et)
+    diag = api.build_strategy_diagnostics(
+        use_dry=False, latest_audit=None, positions=positions, target_net=-10,
+        last_processed_bar_time="2026-12-29T10:00:00-05:00", kill_switch=False,
+        now_et=tue_18,
+    )
+    assert diag["available"] is True
+    assert diag["stale"] is True
+    s0_gates = {g["id"]: g for g in diag["strategies"]["S0"]["gates"]}
+    s1_gates = {g["id"]: g for g in diag["strategies"]["S1"]["gates"]}
+    assert s0_gates["window"]["ok"] is False
+    assert s1_gates["window"]["ok"] is True
+    assert s0_gates["cash_buffer"]["ok"] is True
+    assert s0_gates["ibkr_sync"]["ok"] is True
+
+    # Friday 15:10 ET: Friday gate fails for both with flatten message.
+    fri_1510 = datetime(2026, 12, 25, 15, 10, tzinfo=et)
+    diag_fri = api.build_strategy_diagnostics(
+        use_dry=False, latest_audit=None, positions=positions, target_net=-10,
+        last_processed_bar_time="2026-12-29T09:00:00-05:00", kill_switch=False,
+        now_et=fri_1510,
+    )
+    assert diag_fri["stale"] is False
+    fri_gate = next(g for g in diag_fri["strategies"]["S1"]["gates"] if g["id"] == "friday")
+    assert fri_gate["ok"] is False
+    assert "Flatten active" in fri_gate["detail"]
+
+
+def test_diagnostics_partial_audit_fallback_preserves_delayed(env):
+    snap_live = env.logs / "strategy_snapshot.json"
+    snap_live.write_text(json.dumps({
+        "bar_time_et": "2026-12-29T09:00:00-05:00",
+        "quote": {"bid": None, "ask": None, "spread": None, "is_delayed": False, "source_tier": "tier1_smart"},
+        "strategies": {"S0": {"strategy": "S0"}, "S1": {"strategy": "S1"}},
+    }))
+    audit = {"bid": "326.0", "ask": "326.2", "spread": "0.2", "is_delayed": "True"}
+    diag = api.build_strategy_diagnostics(
+        use_dry=False, latest_audit=audit,
+        positions={"S0": {"side": "FLAT", "qty": 0}, "S1": {"side": "FLAT", "qty": 0}},
+        target_net=0, last_processed_bar_time=None, kill_switch=False,
+    )
+    quote_gate = next(g for g in diag["strategies"]["S0"]["gates"] if g["id"] == "realtime_quote")
+    assert quote_gate["ok"] is False
+    assert quote_gate["detail"] == "Delayed quote"
+
+
+def test_refresh_strategy_diagnostics_endpoint(env, monkeypatch):
+    captured = {}
+
+    def fake_run(script, args, timeout):
+        captured["script"] = script
+        captured["args"] = args
+        return SimpleNamespace(returncode=0, stdout='{"ok": true}\n', stderr="")
+
+    monkeypatch.setattr(api, "_run_script", fake_run)
+    r = env.client.post("/api/strategy-diagnostics/refresh")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert captured["script"] == "refresh_strategy_snapshot.py"
+    assert captured["args"] == ["--client-id", "51", "--mode", "live"]
