@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Activity, ChevronLeft, ChevronRight, OctagonAlert, Play, Square, TriangleAlert } from 'lucide-react'
 
+import { Badge } from './components/Badge'
 import { DataTable, type Column } from './components/DataTable'
 import { Kpi } from './components/Kpi'
 import { LineChart, fmtStamp, type ChartSeries } from './components/LineChart'
@@ -130,19 +131,12 @@ type LogTab = 'Fills' | 'Audit' | 'Daemon log'
 
 function StatusPill({ mode, pid }: { mode: Status['mode']; pid?: number | null }) {
   const label = mode === 'live' ? 'LIVE' : mode === 'dry-run' ? 'DRY-RUN' : 'STOPPED'
-  const tone =
-    mode === 'live'
-      ? 'border-emerald-400/70 bg-emerald-400/15 text-emerald-300 font-semibold'
-      : mode === 'dry-run'
-        ? 'border-sky-400/50 bg-sky-400/10 text-sky-300 font-medium'
-        : 'border-line bg-panel text-muted'
-  const dot = mode === 'live' ? 'animate-pulse-line bg-emerald-400' : mode === 'dry-run' ? 'bg-sky-400' : 'bg-faint'
+  const tone = mode === 'live' ? 'positive' : mode === 'dry-run' ? 'info' : 'neutral'
   return (
-    <span className={cx('caps tnum inline-flex h-8 items-center gap-2 rounded-full border px-3.5 text-[11px] tracking-[0.18em]', tone)}>
-      <span aria-hidden="true" className={cx('size-2 rounded-full', dot)} />
+    <Badge size="md" tone={tone} dot pulse={mode === 'live'}>
       {label}
       {mode !== 'stopped' && pid ? <span className="opacity-75">· PID: {pid}</span> : null}
-    </span>
+    </Badge>
   )
 }
 

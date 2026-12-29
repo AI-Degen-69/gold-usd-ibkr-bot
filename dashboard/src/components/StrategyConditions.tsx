@@ -8,6 +8,7 @@ import type {
   StrategyDiagnostics,
 } from '../lib/api'
 import { cx } from '../lib/cx'
+import { Badge, BADGE_TONES, type BadgeTone } from './Badge'
 import { Panel } from './Panel'
 import { Pill } from './Pill'
 
@@ -118,18 +119,11 @@ function DirectionRow({
           <span className={cx('caps text-[11.5px] font-medium', dir === 'LONG' ? 'text-emerald-300' : 'text-risk')}>
             {dir}
           </span>
-          <span
-            className={cx(
-              'caps rounded-full border px-2 py-0.5 text-[9.5px] tracking-[0.18em]',
-              role === 'REVERSAL'
-                ? 'border-amber-400/50 bg-amber-400/10 text-amber-300'
-                : role === 'IN POSITION'
-                  ? 'border-line bg-raised/70 text-muted'
-                  : 'border-line-soft text-faint',
-            )}
+          <Badge
+            tone={role === 'REVERSAL' ? 'warning' : role === 'IN POSITION' ? 'neutral' : 'muted'}
           >
             {role}
-          </span>
+          </Badge>
         </div>
         <span
           className={cx(
@@ -194,18 +188,18 @@ function StreakTrack({
 function MetricRow({ metric }: { metric: DiagnosticMetric }) {
   if (metric.kind === 'distance') {
     const val = metric.value
-    const badge =
+    const badge: { text: string; tone: BadgeTone } =
       metric.crossed === 'up'
-        ? { text: 'CROSSED ↑', cls: 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300' }
+        ? { text: 'CROSSED ↑', tone: 'positive' }
         : metric.crossed === 'down'
-          ? { text: 'CROSSED ↓', cls: 'border-risk/50 bg-risk/10 text-risk' }
+          ? { text: 'CROSSED ↓', tone: 'negative' }
           : val === null
-            ? { text: 'WARMUP', cls: 'border-line text-faint' }
+            ? { text: 'WARMUP', tone: 'muted' }
             : val > metric.target
-              ? { text: metric.unit === '$' ? 'ABOVE 0' : 'ABOVE 0%', cls: 'border-line text-emerald-300/90' }
+              ? { text: metric.unit === '$' ? 'ABOVE 0' : 'ABOVE 0%', tone: 'positive' }
               : val < metric.target
-                ? { text: metric.unit === '$' ? 'BELOW 0' : 'BELOW 0%', cls: 'border-line text-risk/90' }
-                : { text: 'AT 0', cls: 'border-line text-fg' }
+                ? { text: metric.unit === '$' ? 'BELOW 0' : 'BELOW 0%', tone: 'negative' }
+                : { text: 'AT 0', tone: 'neutral' }
     return (
       <div className="grid grid-cols-1 gap-x-4 gap-y-2 border-t border-line-soft py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0">
@@ -222,9 +216,7 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
         <div className="flex flex-col items-start gap-1 sm:items-end">
           <div className="flex items-center gap-2">
             <span className="tnum font-mono text-[14px] font-medium text-fg">{fmtSigned(val, metric.unit)}</span>
-            <span className={cx('caps rounded-full border px-2 py-0.5 text-[9.5px] tracking-[0.14em]', badge.cls)}>
-              {badge.text}
-            </span>
+            <Badge tone={badge.tone}>{badge.text}</Badge>
           </div>
           <span className="tnum font-mono text-[11px] text-muted">
             Prev: {fmtSigned(metric.prev_value, metric.unit)} · Target: {metric.unit === '$' ? '$0.00' : '0.00%'}
@@ -240,11 +232,7 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-[12.5px] text-fg">{metric.label}</span>
-            {metric.warmup ? (
-              <span className="caps rounded-full border border-line px-2 py-0.5 text-[9.5px] tracking-[0.14em] text-faint">
-                WARMUP
-              </span>
-            ) : null}
+            {metric.warmup ? <Badge tone="muted">WARMUP</Badge> : null}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-faint">{metric.sublabel}</div>
           <div className="tnum mt-1 font-mono text-[11px] text-muted">
@@ -268,14 +256,9 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
       <div className="flex flex-col items-start gap-1 sm:items-end">
         <div className="flex items-center gap-2">
           <span className="tnum font-mono text-[14px] font-medium text-fg">{fmtPrice(metric.value)}</span>
-          <span
-            className={cx(
-              'caps rounded-full border px-2 py-0.5 text-[9.5px] tracking-[0.14em]',
-              metric.valid ? 'border-emerald-400/40 text-emerald-300' : 'border-line text-faint',
-            )}
-          >
+          <Badge tone={metric.valid ? 'positive' : 'muted'}>
             {metric.valid ? 'VALID' : 'WARMUP'}
-          </span>
+          </Badge>
         </div>
         <span className="tnum font-mono text-[11px] text-muted">
           SL: ±{fmtPrice(metric.sl_dist)} · TP: ±{fmtPrice(metric.tp_dist)}
@@ -287,16 +270,13 @@ function MetricRow({ metric }: { metric: DiagnosticMetric }) {
 
 function GateChip({ gate }: { gate: EntryGate }) {
   const Icon = gate.ok === true ? Check : gate.ok === false ? X : Minus
+  const tone: BadgeTone = gate.ok === true ? 'positive' : gate.ok === false ? 'negative' : 'muted'
   return (
     <span
       title={`${gate.label}: ${gate.detail}`}
       className={cx(
-        'tnum inline-flex w-full min-w-0 items-center justify-start gap-1.5 rounded-full border px-2.5 py-1.5 font-mono text-[10.5px] leading-none',
-        gate.ok === true
-          ? 'border-emerald-400/35 bg-emerald-400/[0.06] text-emerald-300'
-          : gate.ok === false
-            ? 'border-risk/55 bg-risk/[0.09] text-risk'
-            : 'border-line-soft bg-bg/40 text-muted',
+        'tnum inline-flex h-[26px] w-full min-w-0 items-center justify-start gap-1.5 rounded-full border px-2.5 font-mono text-[10.5px] leading-none',
+        BADGE_TONES[tone].surface,
       )}
     >
       <Icon className="size-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />
@@ -310,31 +290,15 @@ function WindowPill({ strategy, gate }: { strategy: 'S0' | 'S1'; gate?: EntryGat
   if (!gate) return null
   const active = gate.ok === true
   const isWeekend = gate.detail === 'Weekend'
-  const label = active
-    ? gate.detail
-    : isWeekend
-      ? 'SLEEPING · WEEKEND'
-      : `SLEEPING · ${gate.detail}`
+  const label = active ? gate.detail : isWeekend ? 'WEEKEND' : 'SLEEPING'
   const title =
     strategy === 'S1'
       ? 'All GLD session hours Mon–Fri (Friday cutoff 13:00 ET; closed weekends)'
       : 'Active Mon–Fri 03:00–17:00 ET (Friday cutoff 13:00 ET; closed weekends)'
   return (
-    <span
-      title={title}
-      className={cx(
-        'caps inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] leading-none tracking-[0.14em]',
-        active
-          ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300'
-          : 'border-risk/55 bg-risk/10 text-risk',
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cx('size-1.5 shrink-0 rounded-full', active ? 'bg-emerald-400' : 'bg-risk')}
-      />
+    <Badge tone={active ? 'positive' : 'negative'} dot title={title}>
       {label}
-    </span>
+    </Badge>
   )
 }
 
@@ -376,47 +340,41 @@ function StrategyCard({
     >
       <header
         className={cx(
-          'flex flex-col gap-2.5',
+          'flex flex-col gap-1.5',
           useSubgrid && 'self-start pb-4',
         )}
       >
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <h3 className="font-serif text-[20px] leading-none font-normal text-fg">{title}</h3>
-          {available && card.close !== null && card.close !== undefined ? (
-            <p className="tnum font-mono text-[11px] text-muted">
-              Last H1 close: {fmtPrice(card.close)}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <WindowPill strategy={card.strategy} gate={windowGate} />
-          <span
-            className={cx(
-              'caps rounded-full border px-2.5 py-1 text-[10px] tracking-[0.16em]',
-              card.position_side === 'SHORT'
-                ? 'border-risk/50 bg-risk/10 text-risk'
-                : card.position_side === 'LONG'
-                  ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300'
-                  : 'border-line text-muted',
-            )}
-          >
-            {posText}
-          </span>
-          {available ? (
-            <span
-              className={cx(
-                'caps rounded-full border px-2.5 py-1 text-[10px] tracking-[0.16em]',
-                card.signal === 1
-                  ? 'border-emerald-400/50 text-emerald-300'
-                  : card.signal === -1
-                    ? 'border-risk/50 text-risk'
-                    : 'border-line-soft text-faint',
-              )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <WindowPill strategy={card.strategy} gate={windowGate} />
+            <Badge
+              tone={
+                card.position_side === 'SHORT'
+                  ? 'negative'
+                  : card.position_side === 'LONG'
+                    ? 'positive'
+                    : 'neutral'
+              }
             >
-              {signalText}
-            </span>
-          ) : null}
+              {posText}
+            </Badge>
+            {available ? (
+              <Badge
+                tone={
+                  card.signal === 1 ? 'positive' : card.signal === -1 ? 'negative' : 'muted'
+                }
+              >
+                {signalText}
+              </Badge>
+            ) : null}
+          </div>
         </div>
+        {available && card.close !== null && card.close !== undefined ? (
+          <p className="tnum font-mono text-[11px] text-muted">
+            Last H1 close: {fmtPrice(card.close)}
+          </p>
+        ) : null}
       </header>
 
       {useSubgrid ? (
